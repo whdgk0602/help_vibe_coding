@@ -1,0 +1,151 @@
+import { type Catalog, sensitiveLabel, type TableInfo } from './catalog'
+import type { MigrationFailure } from './migrate'
+import type { AttackResult, Finding, Operation, Severity, Status } from './types'
+
+export interface JudgeInput {
+  catalog: Catalog
+  attacks: AttackResult[]
+  /** 테이블 → 테스트 데이터를 만들지 못한 이유 */
+  seedFailed: Map<string, string>
+  failures: MigrationFailure[]
+  /** 사용자가 공개 의도로 지정한 테이블. 읽기 판정에만 적용한다. */
+  publicTables: Set<string>
+}
+
+export const RULE_OPERATIONS = {
+  'rls/read': ['select'],
+  'rls/write': ['update', 'delete'],
+  'rls/insert': ['insert'],
+} as const satisfies Record<string, Operation[]>
+
+type AccessRule = keyof typeof RULE_OPERATIONS
+const RULES = Object.keys(RULE_OPERATIONS) as AccessRule[]
+const RULE_LABEL: Record<AccessRule, string> = { 'rls/read': '읽기', 'rls/write': '수정·삭제', 'rls/insert': '추가' }
+const STATUS_ORDER: Status[] = ['reproduced', 'confirmed', 'needs_review', 'inconclusive', 'passed']
+const SEVERITY_ORDER: Severity[] = ['high', 'medium', 'low']
+
+/** 실행 결과만으로 판정한다. 분석하지 못한 항목은 통과가 아니라 판정 불가로 남긴다. */
+export function judge(input: JudgeInput): Finding[] {
+  const findings: Finding[] = []
+  for (const table of input.catalog.tables) {
+    const reason = unknownReason(table.name, input)
+    if (reason) {
+      findings.push(...RULES.map((rule) => inconclusive(rule, table.name, reason)))
+      continue
+    }
+    const attacks = input.attacks.filter((attack) => attack.table === table.name)
+    findings.push(...policyFindings(table, attacks), ...RULES.map((rule) => judgeAccess(rule, table, attacks, input)))
+  }
+
+  const known = new Set(input.catalog.tables.map((table) => table.name))
+  const lost = new Set(input.failures.flatMap((f) => (typeof f.scope === 'object' ? f.scope.tables : [])))
+  for (const name of lost)
+    if (name.startsWith('public.') && !known.has(name))
+      findings.push(...RULES.map((rule) => inconclusive(rule, name, unknownReason(name, input)!)))
+
+  for (const view of input.catalog.unsafeViews)
+    findings.push(review('rls/view', view, `${short(view)} 뷰가 접근 제한을 우회할 수 있습니다.`,
+      '이 뷰는 만든 사람의 권한으로 실행되어, 원본 테이블의 RLS가 올바라도 모든 행이 보일 수 있습니다.',
+      `공개할 데이터가 아니라면 security_invoker를 켜세요. 예: alter view ${short(view)} set (security_invoker = on);`))
+  for (const name of input.catalog.definerFunctions)
+    findings.push(review('rls/definer', name, `${short(name)} 함수가 접근 제한을 우회할 수 있습니다.`,
+      '이 함수는 만든 사람의 권한으로 실행되며 외부에서 호출할 수 있습니다.',
+      '함수 안에서 auth.uid()로 호출한 사람을 확인하는지 살펴보세요. 외부 호출이 필요 없으면 execute 권한을 회수하세요.'))
+
+  return findings.sort((a, b) =>
+    STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) ||
+    SEVERITY_ORDER.indexOf(a.severity ?? 'low') - SEVERITY_ORDER.indexOf(b.severity ?? 'low'))
+}
+
+const short = (name: string) => name.replace(/^public\./, '')
+
+function unknownReason(table: string, { failures, seedFailed }: JudgeInput): string | undefined {
+  const failure = failures.find((f) => f.scope === 'all' || (typeof f.scope === 'object' && f.scope.tables.includes(table)))
+  if (failure) return `${failure.file} ${failure.line}번째 줄의 SQL을 실행하지 못했습니다: ${failure.message}`
+  const seedReason = seedFailed.get(table)
+  return seedReason && `테스트 데이터를 만들지 못했습니다: ${seedReason}`
+}
+
+function inconclusive(rule: AccessRule, table: string, reason: string, evidence: AttackResult[] = []): Finding {
+  return {
+    id: `${rule}:${table}`, ruleId: rule, status: 'inconclusive', impact: reason, evidence: asEvidence(evidence),
+    title: `${short(table)}의 ${RULE_LABEL[rule]} 권한을 판정하지 못했습니다.`,
+  }
+}
+
+function review(ruleId: string, target: string, title: string, impact: string, guidance: string, attacks: AttackResult[] = []): Finding {
+  return { id: `${ruleId}:${target}`, ruleId, status: 'needs_review', severity: 'low', title, impact, evidence: asEvidence(attacks), fix: { guidance } }
+}
+
+const asEvidence = (attacks: AttackResult[]): Finding['evidence'] => attacks.map((result) => ({ kind: 'attack', result }))
+
+function policyFindings(table: TableInfo, attacks: AttackResult[]): Finding[] {
+  const name = short(table.name)
+  const broken = attacks.filter((a) => a.outcome === 'error' && (a.code === '42P17' || (a.actor === 'userA' && a.code?.startsWith('42'))))
+  if (broken.length > 0)
+    return [review('rls/policy-error', table.name, `${name}의 접근 정책이 오류를 일으켜 앱이 동작하지 않을 수 있습니다.`,
+      `데이터 노출이 아니라 기능 장애입니다. 본인도 데이터를 쓰지 못할 수 있습니다: ${broken[0]!.message}`,
+      '정책이 자기 테이블을 다시 조회하는지, 필요한 권한이 있는지 확인하세요.', broken)]
+  if (table.rlsEnabled && table.policies.length === 0)
+    return [review('rls/no-policy', table.name, `${name}에는 정책이 없어 아무도 접근할 수 없습니다.`,
+      '데이터 노출이 아니라 기능 장애 가능성입니다. 서버의 관리자 키로만 쓰는 테이블이라면 정상입니다.',
+      '앱에서 직접 읽거나 쓰는 테이블이라면 소유자 정책을 추가하세요.')]
+  return []
+}
+
+function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], input: JudgeInput): Finding {
+  const operations: readonly Operation[] = RULE_OPERATIONS[rule]
+  const attacks = all.filter((a) => operations.includes(a.operation))
+  const hostile = attacks.filter((a) => a.actor !== 'userA')
+  const allowed = hostile.filter((a) => a.outcome === 'allowed' && !a.blind)
+  const name = short(table.name)
+  const base = { id: `${rule}:${table.name}`, ruleId: rule, evidence: asEvidence(attacks) }
+
+  if (allowed.length > 0 && !(rule === 'rls/read' && input.publicTables.has(table.name))) {
+    const who = allowed.some((a) => a.actor === 'anon') ? '비회원' : '다른 회원'
+    if (rule === 'rls/read') {
+      const exposed = allowed.map((a) => ({ attack: a, labels: labelsOf(a) })).filter(({ labels }) => labels.length > 0)
+      const worst = exposed.find(({ attack }) => attack.actor === 'anon') ?? exposed[0]
+      if (table.owner && worst) {
+        const reader = worst.attack.actor === 'anon' ? '비회원' : '다른 회원'
+        const amount = worst.attack.owners ? `회원 ${worst.attack.owners}명의` : `데이터 ${worst.attack.affectedRows}건의`
+        return { ...base, status: 'reproduced', severity: 'high',
+          title: `${reader}이 ${name}에서 ${amount} ${objectOf(worst.labels.join(', '))} 읽었습니다.`,
+          impact: `${reader === '비회원' ? '로그인하지 않은 누구나' : '가입한 누구나'} 다른 사람의 개인정보를 모두 가져갈 수 있습니다.` }
+      }
+      return { ...base, status: 'needs_review', severity: 'low', title: `${who}이 ${name}의 데이터를 읽을 수 있습니다.`,
+        impact: '게시글이나 상품처럼 공개할 데이터라면 정상입니다. 아니라면 막아야 합니다.',
+        fix: { guidance: '공개할 데이터라면 "공개 의도"로 지정하세요. 아니라면 읽기 정책에 소유자 조건을 추가하세요.' } }
+    }
+    if (!table.owner)
+      return { ...base, status: 'needs_review', severity: 'low', title: `${who}이 ${name}의 데이터를 ${rule === 'rls/insert' ? '추가할' : '바꿀'} 수 있습니다.`,
+        impact: '행의 소유자를 알 수 없어 의도한 동작인지 판단하지 못했습니다.',
+        fix: { guidance: '누가 이 데이터를 바꿀 수 있어야 하는지 정하고, 정책에 그 조건을 넣으세요.' } }
+    if (rule === 'rls/insert')
+      return { ...base, status: 'reproduced', severity: 'medium', title: `${who}이 ${name}에 다른 회원 명의로 데이터를 추가했습니다.`,
+        impact: '다른 사람이 쓴 것처럼 데이터를 꾸며 낼 수 있습니다.' }
+    const verbs = [allowed.some((a) => a.operation === 'update') && '수정', allowed.some((a) => a.operation === 'delete') && '삭제']
+    return { ...base, status: 'reproduced', severity: 'high', title: `${who}이 ${name}에서 다른 회원의 데이터를 ${verbs.filter(Boolean).join('·')}했습니다.`,
+      impact: '다른 사람의 데이터를 망가뜨리거나 없앨 수 있습니다.' }
+  }
+
+  if (allowed.length === 0 && hostile.some((a) => a.blind))
+    return { ...base, status: 'needs_review', severity: 'low', title: `${name}의 수정·삭제 정책이 소유자를 확인하지 않습니다.`,
+      impact: '조건 없는 요청으로는 다른 회원의 데이터가 바뀝니다. Supabase API는 기본 설정에서 이런 요청을 막습니다.',
+      fix: { guidance: '수정·삭제 정책에도 소유자 조건을 추가하세요.' } }
+
+  const error = hostile.find((a) => a.outcome === 'error')
+  if (allowed.length === 0 && error)
+    return inconclusive(rule, table.name, `공격 시도가 접근 제한과 다른 이유로 실패했습니다: ${error.message}`, attacks)
+  return { ...base, status: 'passed',
+    title: allowed.length > 0 ? `${name}의 읽기는 공개 의도로 지정했습니다.` : `${name}에서 다른 사람의 ${RULE_LABEL[rule]} 시도를 막았습니다.`,
+    impact: '이 점검에서는 문제가 나오지 않았습니다.' }
+}
+
+const labelsOf = (attack: AttackResult) =>
+  [...new Set((attack.columns ?? []).map(sensitiveLabel).filter((label) => label !== null))]
+
+function objectOf(noun: string): string {
+  const code = noun.charCodeAt(noun.length - 1) - 0xac00
+  return `${noun}${code >= 0 && code < 11172 && code % 28 > 0 ? '을' : '를'}`
+}

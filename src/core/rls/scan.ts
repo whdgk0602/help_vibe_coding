@@ -1,0 +1,155 @@
+import type { PGlite } from '@electric-sql/pglite'
+import { attackTable } from './attack'
+import { type Catalog, readCatalog, type TableInfo } from './catalog'
+import { broadPolicies, buildFix } from './fix'
+import { judge, RULE_OPERATIONS } from './judge'
+import { createDb, type MigrationFailure, runMigrations, sortFiles, type SqlFile, tablesOf } from './migrate'
+import { seed } from './seed'
+import { splitSql } from './split'
+import { literal, tableSql } from './sql'
+import type { AttackResult, Finding, GrantMode, Operation } from './types'
+
+export interface ScanOptions {
+  grantMode?: GrantMode
+  publicTables?: Set<string>
+  onProgress?: (step: 'db' | 'migrate' | 'seed' | 'attack') => void
+}
+
+export interface ScanResult {
+  findings: Finding[]
+  attacks: AttackResult[]
+  failures: MigrationFailure[]
+  grantMode: GrantMode
+}
+
+export interface VerifyResult {
+  /** 공격 차단과 정상 사용 유지를 모두 만족함 */
+  fixed: boolean
+  attacksBlocked: boolean
+  ownerPreserved: boolean
+  /** 수정 전에는 됐지만 이제 안 되는 본인 작업 */
+  lostAccess: Operation[]
+  after: AttackResult[]
+  error?: string
+}
+
+export async function scan(files: SqlFile[], options: ScanOptions = {}): Promise<ScanResult> {
+  const { grantMode = 'legacy', publicTables = new Set<string>(), onProgress } = options
+  onProgress?.('db')
+  const db = await createDb(grantMode)
+  try {
+    onProgress?.('migrate')
+    const failures = await runMigrations(db, files)
+    const catalog = await readCatalog(db)
+    onProgress?.('seed')
+    const seeded = await seed(db, catalog)
+    onProgress?.('attack')
+    const attacks: AttackResult[] = []
+    for (const table of catalog.tables) {
+      const rows = seeded.tables.get(table.name)
+      if (rows) attacks.push(...(await attackTable(db, table, rows)))
+    }
+    const findings = judge({ catalog, attacks, seedFailed: seeded.failed, failures, publicTables })
+    attachDetails(findings, catalog, attacks, files)
+    if (grantMode === 'legacy') await noteAssumedGrants(findings, files)
+    return { findings, attacks, failures, grantMode }
+  } finally {
+    await db.close()
+  }
+}
+
+/** 새 DB에 원본과 수정 SQL을 적용하고 같은 공격과 본인 작업을 다시 시도한다. */
+export async function verifyFix(files: SqlFile[], table: string, fixSql: string, before: ScanResult): Promise<VerifyResult> {
+  const failed = (error: string, after: AttackResult[] = []): VerifyResult =>
+    ({ fixed: false, attacksBlocked: false, ownerPreserved: false, lostAccess: [], after, error })
+  const db = await createDb(before.grantMode)
+  try {
+    await runMigrations(db, files)
+    try {
+      await db.exec(fixSql)
+    } catch (error) {
+      return failed(`수정 SQL을 실행하지 못했습니다: ${(error as Error).message}`)
+    }
+    const catalog = await readCatalog(db)
+    const info = catalog.tables.find((t) => t.name === table)
+    const seeded = await seed(db, catalog)
+    const rows = seeded.tables.get(table)
+    if (!info || !rows) return failed(seeded.failed.get(table) ?? '수정 후 테이블을 찾지 못했습니다')
+
+    const after = await attackTable(db, info, rows)
+    const same = (a: AttackResult, b: AttackResult) => a.actor === b.actor && a.operation === b.operation
+    const targets = reproducedOperations(before.findings, table)
+    const attacksBlocked = before.attacks
+      .filter((a) => a.table === table && a.actor !== 'userA' && a.outcome === 'allowed' && targets.includes(a.operation))
+      .every((attack) => after.filter((a) => same(a, attack)).every((a) => a.outcome === 'blocked'))
+    const lostAccess = before.attacks
+      .filter((a) => a.table === table && a.actor === 'userA' && a.outcome === 'allowed')
+      .filter((own) => after.find((a) => same(a, own))?.outcome !== 'allowed')
+      .map((a) => a.operation)
+    const ownerPreserved = lostAccess.length === 0
+    return { fixed: attacksBlocked && ownerPreserved, attacksBlocked, ownerPreserved, lostAccess: inOrder(lostAccess), after }
+  } finally {
+    await db.close()
+  }
+}
+
+const inOrder = (operations: Operation[]) =>
+  (['select', 'insert', 'update', 'delete'] as const).filter((operation) => operations.includes(operation))
+
+const operationsOf = (finding: Finding): readonly Operation[] =>
+  RULE_OPERATIONS[finding.ruleId as keyof typeof RULE_OPERATIONS] ?? []
+
+const reproducedOperations = (findings: Finding[], table: string) =>
+  findings.filter((f) => f.status === 'reproduced' && f.id.endsWith(`:${table}`)).flatMap(operationsOf)
+
+/** 원인 SQL의 위치와 수정안을 붙인다. */
+function attachDetails(findings: Finding[], catalog: Catalog, attacks: AttackResult[], files: SqlFile[]) {
+  const statements = sortFiles(files).flatMap((file) =>
+    splitSql(file.content).map((s) => ({ ...s, file: file.path, tables: tablesOf(s.sql) })))
+  for (const finding of findings) {
+    const table = catalog.tables.find((t) => finding.id === `${finding.ruleId}:${t.name}`)
+    if (!table || finding.status === 'passed' || finding.status === 'inconclusive') continue
+    if (finding.status === 'reproduced') finding.fix = buildFix(table, findings, attacks)
+
+    const own = statements.filter((s) => s.tables.includes(table.name))
+    const cause = findPolicy(own, table, operationsOf(finding)) ?? own.find((s) => /^create\s/i.test(s.sql) && /^\S+\s+(unlogged\s+)?table\b/i.test(s.sql))
+    if (!cause) continue
+    finding.location = { file: cause.file, line: cause.line }
+    finding.evidence.unshift({ kind: 'code', excerpt: cause.sql })
+  }
+}
+
+function findPolicy<T extends { sql: string }>(statements: T[], table: TableInfo, operations: readonly Operation[]): T | undefined {
+  if (!table.rlsEnabled) return undefined
+  const names = operations.length > 0
+    ? operations.flatMap((operation) => broadPolicies(table, operation)).map((policy) => policy.name)
+    : table.policies.map((policy) => policy.name)
+  return statements.findLast(({ sql }) => /^create\s+policy\b/i.test(sql) && names.some((name) => {
+    const written = /^create\s+policy\s+(?:"((?:[^"]|"")+)"|(\S+))/i.exec(sql)
+    return written?.[1]?.replaceAll('""', '"') === name || written?.[2]?.toLowerCase() === name
+  }))
+}
+
+/** 마이그레이션에 GRANT가 없으면, 자동 GRANT가 사라진 뒤 만든 테이블에서는 결과가 다를 수 있다고 알린다. */
+async function noteAssumedGrants(findings: Finding[], files: SqlFile[]) {
+  const affected = findings.filter((f) => operationsOf(f).length > 0 && (f.status === 'reproduced' || f.status === 'needs_review'))
+  if (affected.length === 0) return
+  const db = await createDb('explicit')
+  try {
+    await runMigrations(db, files)
+    for (const finding of affected) {
+      const table = finding.id.slice(finding.ruleId.length + 1)
+      if (!(await hasGrant(db, table)))
+        finding.note = 'Supabase의 이전 기본 권한으로 만든 테이블을 기준으로 한 결과입니다. 2026년 변경 이후에 만든 테이블은 권한을 직접 주기 전까지 외부에서 접근할 수 없습니다.'
+    }
+  } finally {
+    await db.close()
+  }
+}
+
+async function hasGrant(db: PGlite, table: string): Promise<boolean> {
+  const { rows } = await db.query<{ ok: boolean }>(
+    `select bool_or(has_any_column_privilege(role, c.oid, 'select, insert, update') or has_table_privilege(role, c.oid, 'delete')) as ok
+     from pg_class c, unnest(array['anon', 'authenticated']) role where c.oid = to_regclass(${literal(tableSql(table))})`)
+  return rows[0]?.ok === true
+}

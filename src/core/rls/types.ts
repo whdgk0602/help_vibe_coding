@@ -34,6 +34,8 @@ export interface Finding {
   location?: { file: string; line: number }
   evidence: Evidence[]
   fix?: { sql?: string; guidance: string }
+  /** 이 판정이 기대는 가정 */
+  note?: string
 }
 
 export const USER_A = '00000000-0000-4000-8000-00000000000a'
