@@ -52,7 +52,7 @@ const profiles = `create table profiles(id uuid primary key references auth.user
 
 test('EXCEPTION이 삼킨 실패도 판정 불가로 남긴다', async () =>
   expect(await statuses(`${profiles} do $$ begin
-    if true then create extension if not exists vector; end if; create policy "read all" on profiles for select using (true);
+    if true then create extension if not exists postgis; end if; create policy "read all" on profiles for select using (true);
     exception when undefined_table then null; when others then if true then raise notice 'skipped'; end if; end $$;`))
     .toMatchObject({ 'rls/read:profiles': 'inconclusive' }))
 

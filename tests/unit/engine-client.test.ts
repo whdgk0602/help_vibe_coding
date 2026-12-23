@@ -25,7 +25,7 @@ beforeEach(() => {
     const worker = new FakeWorker()
     workers.push(worker)
     return worker as unknown as Worker
-  }, 60_000)
+  }, { idleMs: 60_000, totalMs: 300_000 })
 })
 afterEach(() => vi.useRealTimers())
 
@@ -50,6 +50,35 @@ test('시간이 지나면 Worker를 종료하고 다음 요청은 새 Worker를 
   void client.scan([], [], () => {})
   await flush()
   expect(workers).toHaveLength(2)
+})
+
+test('진행 소식이 오는 동안은 기다리지만 전체 제한은 넘지 않는다', async () => {
+  let error: unknown
+  client.scan([], [], () => {}).catch((e: unknown) => { error = e })
+  await flush()
+  const { id } = workers[0]!.sent[0]!
+  for (let i = 0; i < 5; i++) {
+    await vi.advanceTimersByTimeAsync(50_000)
+    workers[0]!.reply({ id, type: 'progress', step: 'migrate', done: i, total: 9 })
+  }
+  expect(error).toBeUndefined()
+  await vi.advanceTimersByTimeAsync(49_999)
+  expect(error).toBeUndefined()
+  workers[0]!.reply({ id, type: 'progress', step: 'migrate', done: 6, total: 9 })
+  await vi.advanceTimersByTimeAsync(1)
+  expect(error).toMatchObject({ kind: 'timeout' })
+})
+
+test('진행 소식이 끊기면 중단한다', async () => {
+  let error: unknown
+  client.scan([], [], () => {}).catch((e: unknown) => { error = e })
+  await flush()
+  await vi.advanceTimersByTimeAsync(50_000)
+  workers[0]!.reply({ id: workers[0]!.sent[0]!.id, type: 'progress', step: 'migrate' })
+  await vi.advanceTimersByTimeAsync(59_999)
+  expect(error).toBeUndefined()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(error).toMatchObject({ kind: 'timeout' })
 })
 
 test('취소한 작업의 늦은 결과가 새 작업에 섞이지 않는다', async () => {

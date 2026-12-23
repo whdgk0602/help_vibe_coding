@@ -9,7 +9,7 @@ export type EngineRequest =
   | { id: number; type: 'verify'; files: SqlFile[]; table: string; fixSql: string; before: ScanResult }
 
 export type EngineResponse =
-  | { id: number; type: 'progress'; step: Step }
+  | { id: number; type: 'progress'; step: Step; done?: number; total?: number }
   | { id: number; type: 'done'; result: ScanResult | VerifyResult | null }
   /** load: 분석 도구(WASM)를 불러오지 못함 */
   | { id: number; type: 'failed'; message: string; load?: boolean }

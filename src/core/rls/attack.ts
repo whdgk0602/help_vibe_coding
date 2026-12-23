@@ -1,6 +1,7 @@
 import type { PGlite } from '@electric-sql/pglite'
 import type { Catalog, TableInfo } from './catalog'
 import { clauseOf, openPolicies, rowCondition, stateFor } from './policy'
+import type { Count } from './migrate'
 import { grantsPrivilege, leaveRoster, removeRival, type Row, type SeedResult, type SeedTable } from './seed'
 import { type RunResult, runAs } from './session'
 import { ident, literal, tableSql } from './sql'
@@ -17,10 +18,11 @@ interface Roster {
 }
 
 /** 준비된 테이블을 모두 공격한다. only를 주면 그 테이블만 공격한다. */
-export async function attackAll(db: PGlite, catalog: Catalog, seeded: SeedResult, only?: string): Promise<AttackResult[]> {
+export async function attackAll(db: PGlite, catalog: Catalog, seeded: SeedResult, only?: string, onCount?: Count): Promise<AttackResult[]> {
   const rosters = await findRosters(db, catalog, seeded)
   const results: AttackResult[] = []
-  for (const table of catalog.tables) {
+  for (const [i, table] of catalog.tables.entries()) {
+    onCount?.(i + 1, catalog.tables.length)
     const rows = seeded.tables.get(table.name)
     if (rows && (!only || table.name === only)) results.push(...(await attackTable(db, table, rows, rosters)))
   }

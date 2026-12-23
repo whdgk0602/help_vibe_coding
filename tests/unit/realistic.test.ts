@@ -92,9 +92,9 @@ describe('안전한 앱을 취약하다고 하지 않는다', () => {
 describe('실제 프로젝트의 SQL을 처리한다', () => {
   test('무관한 구문이 실패해도 다른 테이블을 판정한다', async () =>
     expect(await statuses(`${profiles}
-      create extension if not exists vector;
-      create table embeddings(id serial primary key, v vector(3));
-      create function match_documents(query_embedding vector(1536)) returns int language sql as 'select 1';
+      create extension if not exists postgis;
+      create table embeddings(id serial primary key, v geometry(Point));
+      create function match_documents(query_area geometry) returns int language sql as 'select 1';
       create extension if not exists pg_cron; grant usage on schema cron to postgres;
       grant all privileges on all tables in schema cron to postgres;
       grant usage on schema public to supabase_auth_admin; grant all on profiles to supabase_auth_admin;
@@ -164,4 +164,25 @@ describe('실제 프로젝트의 SQL을 처리한다', () => {
     expect(await statuses(`create table site_config(id int primary key default 1 check (id = 1), email text, updated_by uuid references auth.users);
       alter table site_config enable row level security; create policy r on site_config for select using (true);`))
       .toMatchObject({ 'rls/read:site_config': 'needs_review', 'rls/write:site_config': 'passed' }))
+})
+
+describe('pgvector', () => {
+  test.each(['vector(3)', 'vector', 'extensions.halfvec(3)', 'extensions.sparsevec(3)', 'vector(3072)'])('%s 컬럼이 있는 테이블도 판정한다', async (type) =>
+    expect(await statuses(`create extension if not exists vector with schema extensions;
+      create table docs(id serial primary key, user_id uuid not null references auth.users, phone text, embedding ${type} not null);`))
+      .toMatchObject({ 'rls/read:docs': 'reproduced' }))
+
+  test('유사도 색인과 검색 함수가 있어도 판정한다', async () =>
+    expect(await statuses(`create extension vector; ${docs('embedding vector(3) not null', 'auth.uid() = user_id')}
+      create index on docs using hnsw (embedding vector_cosine_ops);
+      create function match_docs(q vector(3)) returns setof docs language sql stable as 'select * from docs order by embedding <=> q limit 5';`))
+      .toMatchObject({ 'rls/read:docs': 'passed', 'rls/write:docs': 'passed' }))
+})
+
+test('점검하는 동안 진행한 개수를 알린다', async () => {
+  const seen: [string, number?, number?][] = []
+  await scan(files(`${profiles} ${docs('n int', 'true')}`), { onProgress: (...args) => seen.push(args) })
+  expect(seen[0]).toEqual(['db'])
+  for (const [step, total] of [['migrate', 4], ['seed', 2], ['attack', 2]] as const)
+    expect(seen.filter(([s]) => s === step)).toEqual(expect.arrayContaining(Array.from({ length: total }, (_, i) => [step, i + 1, total])))
 })

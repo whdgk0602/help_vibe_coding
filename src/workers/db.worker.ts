@@ -1,5 +1,5 @@
 import { createDb } from '../core/rls/migrate'
-import { scan, verifyFix } from '../core/rls/scan'
+import { type OnProgress, scan, verifyFix } from '../core/rls/scan'
 import type { EngineRequest, EngineResponse } from '../flow/protocol'
 
 const send = (response: EngineResponse) => postMessage(response)
@@ -25,6 +25,16 @@ async function load() {
   }
 }
 
+/** 같은 단계의 소식은 0.2초에 한 번만 보낸다. */
+function reporter(id: number): OnProgress {
+  let last = { step: '', at: 0 }
+  return (step, done, total) => {
+    if (step === last.step && performance.now() - last.at < 200) return
+    last = { step, at: performance.now() }
+    send({ id, type: 'progress', step, done, total })
+  }
+}
+
 async function handle(request: EngineRequest) {
   const { id } = request
   try {
@@ -39,9 +49,9 @@ async function handle(request: EngineRequest) {
     else if (request.type === 'scan')
       send({ id, type: 'done', result: await scan(request.files, {
         publicTables: new Set(request.publicTables),
-        onProgress: (step) => send({ id, type: 'progress', step }),
+        onProgress: reporter(id),
       }) })
-    else send({ id, type: 'done', result: await verifyFix(request.files, request.table, request.fixSql, request.before) })
+    else send({ id, type: 'done', result: await verifyFix(request.files, request.table, request.fixSql, request.before, reporter(id)) })
   } catch (error) {
     send({ id, type: 'failed', message: error instanceof Error ? error.message : String(error) })
   }

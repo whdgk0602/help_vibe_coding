@@ -49,7 +49,7 @@ test('상태별 개수', () =>
     .toEqual({ reproduced: 1, needsReview: 1, passed: 2, inconclusive: 1 }))
 
 test('오류 문구', () => {
-  expect(errorMessage(new EngineError('timeout'))).toBe('60초 안에 끝나지 않아 중단했습니다. 다시 시도해 주세요.')
+  expect(errorMessage(new EngineError('timeout'))).toBe('너무 오래 걸려 중단했습니다. 다시 시도해 주세요.')
   expect(errorMessage(new EngineError('load'))).toBe(
     '분석 도구를 불러오지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요. 계속되면 최신 Chrome이나 Edge를 써 주세요.')
   expect(errorMessage(new EngineError('failed', '원인'))).toBe('점검하지 못했습니다: 원인')

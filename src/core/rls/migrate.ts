@@ -8,6 +8,7 @@ import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm'
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto'
 import { unaccent } from '@electric-sql/pglite/contrib/unaccent'
 import { uuid_ossp } from '@electric-sql/pglite/contrib/uuid_ossp'
+import { vector } from '@electric-sql/pglite-pgvector'
 import { blockSteps, calledFunctions, stripComments, withoutHandlers } from './block'
 import { installCompat } from './compat'
 import { splitSql } from './split'
@@ -17,6 +18,9 @@ export interface SqlFile {
   path: string
   content: string
 }
+
+/** 끝낸 개수와 전체 개수 */
+export type Count = (done: number, total: number) => void
 
 export type FailureScope = 'ignored' | 'all' | { tables: string[] } | { view: string } | { definer: string }
 
@@ -29,7 +33,7 @@ export interface MigrationFailure {
   scope: FailureScope
 }
 
-const extensions = { btree_gin, btree_gist, citext, hstore, ltree, pg_trgm, pgcrypto, unaccent, uuid_ossp }
+const extensions = { btree_gin, btree_gist, citext, hstore, ltree, pg_trgm, pgcrypto, unaccent, uuid_ossp, vector }
 const SEARCH_PATH = 'set search_path to public, extensions'
 const snapshots = new Map<GrantMode, Promise<Blob | File>>()
 
@@ -60,10 +64,14 @@ async function buildSnapshot(mode: GrantMode): Promise<Blob | File> {
 }
 
 /** 파일명 순으로 한 문장씩 실행한다. 실패한 문장은 기록하고 계속한다. */
-export async function runMigrations(db: PGlite, files: SqlFile[]): Promise<MigrationFailure[]> {
+export async function runMigrations(db: PGlite, files: SqlFile[], onCount?: Count): Promise<MigrationFailure[]> {
   const failures: MigrationFailure[] = []
-  for (const file of sortFiles(files)) {
-    for (const { sql, line } of splitSql(file.content)) {
+  const sources = sortFiles(files).map((file) => ({ file, statements: splitSql(file.content) }))
+  const total = sources.reduce((sum, { statements }) => sum + statements.length, 0)
+  let done = 0
+  for (const { file, statements } of sources) {
+    for (const { sql, line } of statements) {
+      onCount?.(++done, total)
       if (/^(begin|start\s+transaction|commit|end|rollback)\b(?!\s+(to|prepared))/i.test(sql)) continue
       if (/^copy\b[\s\S]*\bfrom\s+stdin\b/i.test(sql)) {
         // 데이터가 따라오는 COPY는 실행하면 입력을 기다리며 멈춘다. 데이터는 점검에 필요 없다.

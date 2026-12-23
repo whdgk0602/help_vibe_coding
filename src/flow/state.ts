@@ -95,7 +95,7 @@ export function counts(scan: ScanResult) {
 
 export function errorMessage(error: unknown): string {
   const kind = error instanceof EngineError ? error.kind : 'failed'
-  if (kind === 'timeout') return '60초 안에 끝나지 않아 중단했습니다. 다시 시도해 주세요.'
+  if (kind === 'timeout') return '너무 오래 걸려 중단했습니다. 다시 시도해 주세요.'
   if (kind === 'load')
     return '분석 도구를 불러오지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요. 계속되면 최신 Chrome이나 Edge를 써 주세요.'
   return `점검하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`

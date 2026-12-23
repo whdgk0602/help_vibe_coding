@@ -4,16 +4,18 @@ import { type Catalog, readCatalog, type TableInfo } from './catalog'
 import { buildFix } from './fix'
 import { judge, RULE_OPERATIONS } from './judge'
 import { openPolicies, policiesFor } from './policy'
-import { createDb, type MigrationFailure, runMigrations, sortFiles, type SqlFile, tablesOf } from './migrate'
+import { type Count, createDb, type MigrationFailure, runMigrations, sortFiles, type SqlFile, tablesOf } from './migrate'
 import { seed } from './seed'
 import { splitSql } from './split'
 import { literal, tableSql } from './sql'
 import type { Actor, AttackResult, Finding, GrantMode, Operation } from './types'
 
+export type OnProgress = (step: 'db' | 'migrate' | 'seed' | 'attack', done?: number, total?: number) => void
+
 export interface ScanOptions {
   grantMode?: GrantMode
   publicTables?: Set<string>
-  onProgress?: (step: 'db' | 'migrate' | 'seed' | 'attack') => void
+  onProgress?: OnProgress
 }
 
 export interface ScanResult {
@@ -38,19 +40,20 @@ export interface VerifyResult {
 
 export async function scan(files: SqlFile[], options: ScanOptions = {}): Promise<ScanResult> {
   const { grantMode = 'legacy', publicTables = new Set<string>(), onProgress } = options
+  const count = countAs(onProgress)
   onProgress?.('db')
   const db = await createDb(grantMode)
   try {
     onProgress?.('migrate')
-    const failures = await runMigrations(db, files)
+    const failures = await runMigrations(db, files, count('migrate'))
     const catalog = await readCatalog(db)
     onProgress?.('seed')
-    const seeded = await seed(db, catalog)
+    const seeded = await seed(db, catalog, count('seed'))
     onProgress?.('attack')
-    const attacks = await attackAll(db, catalog, seeded)
+    const attacks = await attackAll(db, catalog, seeded, undefined, count('attack'))
     const findings = judge({ catalog, attacks, seedFailed: seeded.failed, failures, publicTables })
     attachDetails(findings, catalog, attacks, files)
-    if (grantMode === 'legacy') await noteAssumedGrants(findings, files)
+    if (grantMode === 'legacy') await noteAssumedGrants(findings, files, () => onProgress?.('attack'))
     return { findings, attacks, failures, grantMode }
   } finally {
     await db.close()
@@ -58,19 +61,20 @@ export async function scan(files: SqlFile[], options: ScanOptions = {}): Promise
 }
 
 /** 새 DB에 원본과 수정 SQL을 적용하고 같은 공격과 본인 작업을 다시 시도한다. */
-export async function verifyFix(files: SqlFile[], table: string, fixSql: string, before: ScanResult): Promise<VerifyResult> {
+export async function verifyFix(files: SqlFile[], table: string, fixSql: string, before: ScanResult, onProgress?: OnProgress): Promise<VerifyResult> {
   const failed = (error: string, after: AttackResult[] = []): VerifyResult =>
     ({ fixed: false, attacksBlocked: false, ownerPreserved: false, lostAccess: [], newlyExposed: [], after, error })
   const db = await createDb(before.grantMode)
+  const count = countAs(onProgress)
   try {
-    await runMigrations(db, files)
+    await runMigrations(db, files, count('migrate'))
     try {
       await db.exec(fixSql)
     } catch (error) {
       return failed(`수정 SQL을 실행하지 못했습니다: ${(error as Error).message}`)
     }
     const catalog = await readCatalog(db)
-    const seeded = await seed(db, catalog)
+    const seeded = await seed(db, catalog, count('seed'))
     if (!seeded.tables.has(table)) return failed(seeded.failed.get(table) ?? '수정 후 테이블을 찾지 못했습니다')
 
     const after = await attackAll(db, catalog, seeded, table)
@@ -98,6 +102,8 @@ export async function verifyFix(files: SqlFile[], table: string, fixSql: string,
     await db.close()
   }
 }
+
+const countAs = (onProgress?: OnProgress) => (step: Parameters<OnProgress>[0]): Count => (done, total) => onProgress?.(step, done, total)
 
 const inOrder = (operations: Operation[]) =>
   (['select', 'insert', 'update', 'delete'] as const).filter((operation) => operations.includes(operation))
@@ -138,12 +144,12 @@ function findPolicy<T extends { sql: string }>(statements: T[], table: TableInfo
 }
 
 /** 마이그레이션에 GRANT가 없으면, 자동 GRANT가 사라진 뒤 만든 테이블에서는 결과가 다를 수 있다고 알린다. */
-async function noteAssumedGrants(findings: Finding[], files: SqlFile[]) {
+async function noteAssumedGrants(findings: Finding[], files: SqlFile[], onCount: Count) {
   const affected = findings.filter((f) => operationsOf(f).length > 0 && (f.status === 'reproduced' || f.status === 'needs_review'))
   if (affected.length === 0) return
   const db = await createDb('explicit')
   try {
-    await runMigrations(db, files)
+    await runMigrations(db, files, onCount)
     for (const finding of affected) {
       const table = finding.id.slice(finding.ruleId.length + 1)
       if (!(await hasGrant(db, table)))

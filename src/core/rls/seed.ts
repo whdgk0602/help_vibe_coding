@@ -1,4 +1,5 @@
 import type { PGlite } from '@electric-sql/pglite'
+import type { Count } from './migrate'
 import type { Catalog, Check, Column, TableInfo } from './catalog'
 import { sensitiveLabel } from './catalog'
 import { ident, literal, tableSql } from './sql'
@@ -25,10 +26,11 @@ export interface SeedResult {
 const MAX_ATTEMPTS = 10
 
 /** 사용자 A와 B를 만들고 테이블마다 각자의 행을 하나씩 준비한다. */
-export async function seed(db: PGlite, catalog: Catalog): Promise<SeedResult> {
+export async function seed(db: PGlite, catalog: Catalog, onCount?: Count): Promise<SeedResult> {
   await createUsers(db)
   const result: SeedResult = { tables: new Map(), failed: new Map(), automatic: new Set() }
-  for (const table of sortByDependency(catalog.tables)) {
+  for (const [i, table] of sortByDependency(catalog.tables).entries()) {
+    onCount?.(i + 1, catalog.tables.length)
     try {
       const rowA = await prepareRow(db, table, result, USER_A)
       const rowB = await prepareRow(db, table, result, USER_B)
@@ -299,6 +301,12 @@ function valuesFor(column: Column, n: number): string[] {
   if (type.startsWith('interval')) return ['1 day']
   if (type === 'json' || type === 'jsonb') return ['{}', '[]']
   if (type === 'uuid') return [`00000000-0000-4000-9000-${String(n).padStart(12, '0')}`]
+  // 0으로만 채우면 코사인 거리를 구할 수 없다.
+  const embedding = /^(?:.+\.)?"?(vector|halfvec|sparsevec)"?(?:\((\d+)\))?$/.exec(type)
+  if (embedding) {
+    const size = Number(embedding[2] ?? 3)
+    return [embedding[1] === 'sparsevec' ? `{1:1}/${size}` : `[1${',0'.repeat(size - 1)}]`]
+  }
   if (type === 'inet' || type === 'cidr') return [`192.0.2.${n % 250}`]
   if (type === 'bytea') return ['\\x00']
   const limit = /^(?:character varying|character|bpchar)\((\d+)\)/.exec(type)?.[1]
