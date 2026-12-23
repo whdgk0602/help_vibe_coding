@@ -10,7 +10,7 @@
   --held: #1c6b50;
   --held-wash: #e4f2ec;
   --review: #7a4e00;
-  --mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --mono: 'Cascadia Mono', Consolas, Menlo, 'Pretendard Variable', 'Malgun Gothic', monospace;
   color-scheme: light;
 }
 

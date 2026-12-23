@@ -6,8 +6,6 @@
 .section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 24px; border-radius: 14px; background: var(--surface); }
 .panel > fieldset { justify-self: start; }
-.compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; }
-.pending { display: grid; align-content: center; padding: 24px; border: 1px dashed var(--line); border-radius: 8px; color: var(--quiet); }
 .check { display: flex; gap: 10px; align-items: center; min-height: 44px; font-weight: 600; }
 .check input { width: 20px; height: 20px; accent-color: var(--action); }
 
@@ -19,8 +17,8 @@
 .good { color: var(--held); font-weight: 600; }
 
 .code { margin: 0; padding: 16px 18px; border-radius: 10px; background: #dfe6f1; font: 14px/1.6 var(--mono); white-space: pre-wrap; }
-.editor { width: 100%; min-height: 260px; padding: 16px 18px; border: 1px solid var(--quiet); border-radius: 10px; background: var(--surface); font: 14px/1.6 var(--mono); resize: vertical; }
-.actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.editor { width: 100%; padding: 16px 18px; border: 1px solid var(--quiet); border-radius: 10px; background: var(--surface); font: 14px/1.6 var(--mono); resize: vertical; }
+.actions { scroll-margin-top: 24px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .outcome { display: grid; gap: 8px; min-height: 1px; }
 .fixed, .notFixed { padding: 16px 20px; border-radius: 10px; }
 .fixed { background: var(--held-wash); color: var(--held); }
@@ -28,6 +26,5 @@
 .fixed strong, .notFixed strong { font-size: 18px; }
 .notFixed ul { padding-left: 20px; color: var(--ink); }
 @media (max-width: 860px) {
-  .compare { grid-template-columns: minmax(0, 1fr); }
   .panel { padding: 16px; }
 }
