@@ -1,0 +1,22 @@
+{
+  "findings": [
+    {
+      "ruleId": "rls/read",
+      "table": "public.profiles",
+      "status": "reproduced"
+    },
+    {
+      "ruleId": "rls/write",
+      "table": "public.profiles",
+      "status": "reproduced"
+    },
+    {
+      "ruleId": "rls/insert",
+      "table": "public.profiles",
+      "status": "reproduced"
+    }
+  ],
+  "fixable": [
+    "public.profiles"
+  ]
+}

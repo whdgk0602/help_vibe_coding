@@ -1,0 +1,12 @@
+{
+  "findings": [
+    {
+      "ruleId": "rls/insert",
+      "table": "public.messages",
+      "status": "reproduced"
+    }
+  ],
+  "fixable": [
+    "public.messages"
+  ]
+}
