@@ -74,7 +74,10 @@ function parseCode(path: string, content: string): Node | undefined {
   const typescriptOnly = /\.[cm]?ts$/i.test(path)
   const plugins: ParserPlugin[] = typescriptOnly ? ['typescript', 'decorators-legacy'] : ['typescript', 'jsx', 'decorators-legacy']
   try {
-    return parse(content, { sourceType: 'unambiguous', plugins, allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true }) as unknown as Node
+    const file = parse(content, { sourceType: 'unambiguous', plugins, allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true, errorRecovery: true })
+    // 이름이 겹치는 것은 구조를 읽는 데 지장이 없다. 다른 오류는 잘못 읽었을 수 있다.
+    const errors = (file.errors ?? []) as { reasonCode?: string }[]
+    return errors.every((e) => e.reasonCode === 'VarRedeclaration' || e.reasonCode === 'DuplicateExport') ? (file as unknown as Node) : undefined
   } catch {
     return undefined
   }

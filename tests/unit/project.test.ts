@@ -80,9 +80,9 @@ describe('import를 따라간다', () => {
 
   test('읽을 수 없는 코드를 알리고 나머지는 계속한다', () => {
     const { modules, unparsed } = load({
-      'bad.ts': 'const = ;;; {', 'ok.ts': 'const a = <T,>(x: T) => <T>x', 'types.d.ts': 'declare const a: number', 'deco.ts': '@A() class B { constructor(@C() private d: string) {} }', 'c.cjs': 'return 1; module.exports = {}',
+      'bad.ts': 'const = ;;; {', 'ok.ts': 'const a = <T,>(x: T) => <T>x', 'types.d.ts': 'declare const a: number', 'deco.ts': '@A() class B { constructor(@C() private d: string) {} }', 'c.cjs': 'return 1; module.exports = {}', 'twice.ts': 'import { A } from "a"; type A = 1; const b = 1; const b = 2',
     })
     expect(unparsed).toEqual(['bad.ts'])
-    expect([...modules.keys()]).toEqual(['ok.ts', 'deco.ts', 'c.cjs'])
+    expect([...modules.keys()]).toEqual(['ok.ts', 'deco.ts', 'c.cjs', 'twice.ts'])
   })
 })

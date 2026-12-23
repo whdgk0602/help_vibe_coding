@@ -29,6 +29,7 @@ const SECRET_NAME = /^(?!NEXT_PUBLIC_)\w*(SECRET|TOKEN|KEY|PASSWORD)/
 const STOPS = /^(redirect|permanentRedirect|notFound|unauthorized|forbidden|protect)$/
 
 export const isFunction = (node: Node) => /^(FunctionDeclaration|FunctionExpression|ArrowFunctionExpression|ObjectMethod|ClassMethod)$/.test(node.type)
+const isClass = (node: Node) => /^Class(Declaration|Expression)$/.test(node.type)
 const isMember = (node: Node) => /^(Optional)?MemberExpression$/.test(node.type)
 const isCall = (node: Node) => /^(Optional)?CallExpression$/.test(node.type)
 const propertyOf = (node: Node): string | undefined =>
@@ -64,6 +65,26 @@ export class Tracer {
     }
     this.tops.set(module, names)
     return names
+  }
+
+  /** 메서드 → 그 메서드가 있는 클래스 */
+  private readonly owners = new Map<Node, Binding>()
+
+  ownerOf(method: Node): Binding | undefined {
+    return this.owners.get(method)
+  }
+
+  /** 클래스나 부모 클래스의 메서드 */
+  methodOf(type: Binding, name: string, depth = 0): Binding | undefined {
+    const member = (type.node.body.body as Node[]).find((m) => m.key && !m.computed && nameOf(m.key) === name)
+    const node = member?.type === 'ClassMethod' ? member : member?.value && isFunction(member.value) ? (member.value as Node) : undefined
+    if (node) {
+      this.owners.set(node, type)
+      return { module: type.module, node }
+    }
+    const { superClass } = type.node
+    const parent = superClass?.type === 'Identifier' && depth < 5 ? this.resolve(type.module, superClass.name) : undefined
+    return parent && parent !== 'unknown' && isClass(parent.node) ? this.methodOf(parent, name, depth + 1) : undefined
   }
 
   /** 이름이 가리키는 프로젝트 코드. 읽지 못한 파일이면 'unknown' */
@@ -170,6 +191,36 @@ class Unit {
     this.visit(this.root, [])
   }
 
+  /** 이 식이 만들어 내는 객체의 클래스. 알 수 없으면 undefined */
+  private classOf(node: Node, module = this.module, locals = this.locals, depth = 0): Binding | undefined {
+    if (depth > 5) return undefined
+    const next = (n: Node, m = module, l = locals) => this.classOf(n, m, l, depth + 1)
+    if (node.type === 'AwaitExpression' || /^TS/.test(node.type)) return next(node.argument ?? node.expression)
+    if (node.type === 'ThisExpression') return this.tracer.ownerOf(this.root)
+    if (node.type === 'NewExpression' || node.type === 'Identifier') {
+      const name = node.type === 'Identifier' ? node.name : node.callee.name
+      if (!name) return undefined
+      if (locals.has(name)) return node.type === 'Identifier' && locals.get(name) ? next(locals.get(name)!) : undefined
+      const found = this.tracer.resolve(module, name)
+      if (!found || found === 'unknown') return undefined
+      if (isClass(found.node)) return found
+      return node.type === 'Identifier' && !isFunction(found.node) ? next(found.node, found.module, new Map()) : undefined
+    }
+    if (!isCall(node)) return undefined
+    const { callee } = node
+    const found = callee.type === 'Identifier' && !locals.has(callee.name) ? this.tracer.resolve(module, callee.name)
+      : isMember(callee) && callee.object.type === 'Identifier' && !locals.has(callee.object.name) ? this.tracer.resolve(module, callee.object.name, propertyOf(callee)) : undefined
+    if (!found || found === 'unknown' || !isFunction(found.node)) return undefined
+    // 객체를 만들어 돌려주는 함수
+    let made: Binding | undefined
+    walk(found.node, (n) => { if (!made && n.type === 'NewExpression') made = next(n, found.module, new Map()) })
+    walk(found.node, (n) => {
+      const returned = n.type === 'ReturnStatement' ? n.argument : n === found.node && n.body.type !== 'BlockStatement' ? n.body : undefined
+      if (!made && returned && contains(returned, isCall)) made = next(returned, found.module, new Map())
+    })
+    return made
+  }
+
   private add(kind: TraceEvent['kind'], node: Node) {
     this.result.events.push({ kind, node, module: this.module, enforced: this.enforces })
   }
@@ -199,7 +250,12 @@ class Unit {
     for (const arg of args) if (!isCallback(arg)) this.visit(arg, inside)
 
     const kind = this.classify(node, callee, property)
-    if (callee.type === 'Identifier') this.follow(callee.name, undefined, node, parents, true)
+    const type = isMember(callee) && property !== undefined ? this.classOf(callee.object) : undefined
+    const method = type && this.tracer.methodOf(type, property!)
+    if (method) {
+      if (callee.object.type === 'Identifier') this.follow(callee.object.name, undefined, callee.object, [...inside, callee], false)
+      this.include(method, node, parents, true)
+    } else if (callee.type === 'Identifier') this.follow(callee.name, undefined, node, parents, true)
     else if (isMember(callee) && callee.object.type === 'Identifier') this.follow(callee.object.name, property, node, parents, true)
     if ((kind === 'auth' || kind === 'session') ? property === 'protect' || this.isUsed(node, parents) : kind) this.add(kind!, node)
 
@@ -216,14 +272,24 @@ class Unit {
     return found === 'unknown' || (found !== undefined && isFunction(found.node))
   }
 
-  /** 프로젝트 안의 함수나 값이면 그 안에서 일어나는 일을 이 자리에 넣는다. */
+  /** 이름이 프로젝트 안의 함수나 값이면 따라간다. */
   private follow(name: string, property: string | undefined, node: Node, parents: Node[], called: boolean) {
     if (this.locals.has(name)) return
     const found = this.tracer.resolve(this.module, name, property)
     if (!found) return
     if (found === 'unknown') return this.add('unknown', node)
     // 부르지 않은 함수나, 함수를 모아 둔 객체는 실행되지 않는다.
-    if (!called && (isFunction(found.node) || /^(ClassDeclaration|ObjectExpression)$/.test(found.node.type))) return
+    if (!called && (isFunction(found.node) || isClass(found.node) || found.node.type === 'ObjectExpression')) return
+    if (!isClass(found.node)) return this.include(found, node, parents, called)
+    // 객체를 만들 때는 생성자와 속성의 초깃값만 실행된다.
+    for (const member of found.node.body.body as Node[]) {
+      const run = member.type === 'ClassMethod' && member.kind === 'constructor' ? member : member.type === 'ClassProperty' && member.value && !isFunction(member.value) ? member.value : undefined
+      if (run) this.include({ module: found.module, node: run }, node, parents, true)
+    }
+  }
+
+  /** 따라간 코드에서 일어나는 일을 이 자리에 넣는다. */
+  private include(found: Binding, node: Node, parents: Node[], called: boolean) {
     const { events, admin } = this.tracer.trace(found)
     this.result.admin ||= admin
     const used = !called || this.isUsed(node, parents)
@@ -244,7 +310,7 @@ class Unit {
     }
     if (!property) return undefined
     const owner = propertyOf(callee.object) ?? callee.object.name
-    if (/^(getUser|getClaims)$/.test(property) && owner === 'auth') return 'auth'
+    if (/^(getUser|getClaims|signInWithPassword|signInWithIdToken|verifyOtp|exchangeCodeForSession)$/.test(property) && owner === 'auth') return 'auth'
     if (property === 'getSession' && owner === 'auth') return 'session'
     if (property === 'getSession' && owner === 'api') return 'auth'
     if (property === 'protect' && owner === 'auth') return 'auth'

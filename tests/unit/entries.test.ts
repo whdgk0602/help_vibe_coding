@@ -72,6 +72,23 @@ describe('위험한 동작', () => {
     expect(summary(files('await service.get()'))).toEqual(PASSED)
   })
 
+  describe('클래스', () => {
+    const service = {
+      'lib/base.ts': `export class Base { async me() { const { data } = await supabase.auth.getUser(); if (!data.user) throw new Error(); return data.user } }`,
+      'lib/notes.ts': `import { Base } from './base'; export class Notes extends Base { constructor(private db) { super() }
+        async list() { return this.db.from('a').select() } async add() { ${WRITE} } async addMine() { await this.me(); await this.add() } static async wipe() { ${WRITE} } }
+        export const notes = new Notes(client); let cached; export function getNotes() { cached ??= new Notes(client); return cached }
+        const make = (c) => { return new Notes(c) }; export function getStore() { const env = read(); return make(env) }`,
+    }
+    const using = (body: string) => summary({ 'app/api/a/route.ts': `import { Notes, notes, getNotes, getStore } from '@/lib/notes'; export async function POST() { ${body} }`, ...service })
+    test.each(['await notes.add()', 'const n = new Notes(client); await n.add()', 'await getNotes().add()', 'await getStore().add()', 'const n = getNotes(); await n.add()', 'await Notes.wipe()'])('부른 메서드를 본다: %s', (body) =>
+      expect(using(body)).toEqual(FLAGGED))
+    test.each(['await notes.list()', 'await notes.addMine()', 'await notes.me(); await notes.add()', 'new Notes(client)'])('부르지 않은 메서드는 보지 않는다: %s', (body) => expect(using(body)).toEqual(PASSED))
+  })
+
+  test('여러 줄에 걸친 호출은 테이블이 적힌 줄을 보여준다', () =>
+    expect(check(route(`const { error } = await db\n.from('a')\n.insert({})`))[0]!.evidence).toEqual([{ kind: 'code', excerpt: `.insert({}) }` }]))
+
   test('서로 부르는 함수에서 멈추지 않는다', () =>
     expect(summary({ 'app/api/a/route.ts': `function a() { b() } async function b() { a(); ${WRITE} } export async function POST() { a() }` })).toEqual(FLAGGED))
 })
@@ -82,6 +99,7 @@ describe('인증 확인으로 인정한다', () => {
     ['getClaims', `const { data } = await supabase.auth.getClaims(); if (!data?.claims) throw new Error()`],
     ['값으로 사용', `const { data } = await supabase.auth.getUser(); const id = data.user.id`],
     ['getServerSession', `const session = await getServerSession(authOptions); if (!session) return`],
+    ['방금 로그인함', `const { data, error } = await supabase.auth.signInWithPassword({}); if (error) return`],
     ['cron 비밀 값', `if (req.headers.get('authorization') !== \`Bearer \${process.env.CRON_SECRET}\`) return new Response(null)`],
     ['cron 비밀 값을 변수로', `const h = req.headers.get('authorization'); const s = process.env.CRON_SECRET; if (h !== s) return`],
     ['Stripe 웹훅', `const event = stripe.webhooks.constructEvent(body, sig, secret); if (event.type === 'a') {}`],

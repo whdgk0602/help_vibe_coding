@@ -92,7 +92,7 @@ export function checkSecrets(files: SourceFile[], modules: Map<string, Module>):
 
   for (const file of files) {
     // .env에 넣은 서버용 키는 제자리에 있는 것이다. 예시 파일은 저장소에 함께 올라가므로 확인한다.
-    if (/(^|\/)\.env[^/]*$/.test(file.path) && !/example|sample|template/i.test(file.path)) continue
+    if (/(^|\/)\.env[^/]*$/.test(file.path) && !/example|sample|template/i.test(file.path.split('/').pop()!)) continue
     for (const offset of findSecrets(file.content))
       add('hardcoded', file, offset, {
         status: 'needs_review', severity: 'medium', title: '비밀 키가 파일에 직접 적혀 있습니다',

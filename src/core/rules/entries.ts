@@ -75,17 +75,19 @@ function judgeEntry(entry: Entry, tracer: Tracer, hasProxyCheck: (path: string) 
   const event = events[risk]
   if (!event || events.slice(0, risk).some((e) => e.kind === 'auth')) return undefined
 
+  // 여러 줄에 걸친 호출은 메서드 이름이 있는 줄을 가리킨다.
+  const riskLine = lineAt(event.module.content, event.node.callee?.property?.start ?? event.node.start)
   const base = {
     id: `${RULE}:${file.path}#${name}`, ruleId: RULE,
     location: { file: file.path, line: entry.module === file && entry.node !== file.ast ? lineAt(file.content, entry.node.start) : 1 },
-    evidence: [{ kind: 'code' as const, excerpt: excerptAt(event.module.content, lineAt(event.module.content, event.node.start)) }],
+    evidence: [{ kind: 'code' as const, excerpt: excerptAt(event.module.content, riskLine) }],
   }
   if (event.kind === 'unknown')
     return { ...base, status: 'inconclusive', title: `${name}의 로그인 확인 여부를 알 수 없습니다`, impact: '이어지는 코드 파일을 읽지 못해 끝까지 확인하지 못했습니다.' }
 
   const sessionOnly = events.slice(0, risk).some((e) => e.kind === 'session')
   const inProxy = hasProxyCheck(file.path)
-  const where = event.module === file ? '' : ` 해당 코드는 ${event.module.path}:${lineAt(event.module.content, event.node.start)}에 있습니다.`
+  const where = event.module === file ? '' : ` 해당 코드는 ${event.module.path}:${riskLine}에 있습니다.`
   return {
     ...base, status: 'needs_review', severity: inProxy ? 'low' : 'medium',
     title: sessionOnly ? `${name}이(가) 믿을 수 없는 방법으로 로그인을 확인합니다` : `${name}에서 로그인 확인을 찾지 못했습니다`,

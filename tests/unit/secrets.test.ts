@@ -86,7 +86,7 @@ test.each([
 ])('보고하지 않는다: %s', (_, code) => expect(summary({ 'a.tsx': `'use client'\nconst k = ${code}` })).toEqual(PASSED))
 
 test('서버용 환경 변수의 비밀 키는 있어야 할 자리에 있는 것이다', () =>
-  expect(summary({ '.env': `SUPABASE_SERVICE_ROLE_KEY=${SERVICE}\n# NEXT_PUBLIC_OLD=${SECRET}`, 'a.ts': '' })).toEqual(PASSED))
+  expect(summary({ 'example-app/.env': `SUPABASE_SERVICE_ROLE_KEY=${SERVICE}\n# NEXT_PUBLIC_OLD=${SECRET}`, 'a.ts': '' })).toEqual(PASSED))
 
 test('코드가 없으면 결과도 없다', () => expect(check({ 'supabase/migrations/1.sql': 'select 1' })).toEqual([]))
 

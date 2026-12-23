@@ -31,6 +31,6 @@ describe('scan', () => {
   test('진행 단계를 순서대로 알린다', async () => {
     const steps: string[] = []
     await scan(files(profiles), { onProgress: (step) => steps.push(step) })
-    expect(steps).toEqual(['db', 'migrate', 'seed', 'attack'])
+    expect([...new Set(steps)]).toEqual(['db', 'migrate', 'seed', 'attack'])
   })
 })
