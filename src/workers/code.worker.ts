@@ -13,7 +13,7 @@ onmessage = async ({ data: file }: MessageEvent<File>) => {
     return
   }
   try {
-    send({ type: 'done', analysis: analyze(data, (step) => send({ type: 'progress', step })) })
+    send({ type: 'done', analysis: analyze(data, (step) => send({ type: 'progress', step }), (project) => send({ type: 'project', project })) })
   } catch (error) {
     send(error instanceof AnalyzeError ? { type: 'rejected', kind: error.kind } : { type: 'failed', message: '코드를 분석하다 오류가 났습니다.' })
   }

@@ -11,7 +11,7 @@ export interface SourceFile {
 export { LIMITS }
 
 const READ = /(?:\.(?:[cm]?[jt]s|[jt]sx|sql|json)|(?:^|\/)\.env[^/]*)$/i
-const NEVER = /(?:^|\/)(?:node_modules|\.next|\.git|__MACOSX)\/|(?:^|\/)\._[^/]*$/
+const NEVER = /(?:^|\/)(?:node_modules|\.next|\.vercel|\.open-next|\.git|__MACOSX)\/|(?:^|\/)\._[^/]*$/
 const OUTPUT = /^(?:dist|build|out|coverage)$/
 
 /** 입력을 조금씩 넣어, 한 번에 풀리는 양이 1MB 남짓을 넘지 않게 한다. */
@@ -26,8 +26,8 @@ interface Entry {
   offset: number
 }
 
-/** ZIP에서 점검에 쓰는 글자 파일만 읽는다. skipped는 읽어야 했지만 읽지 못한 파일 */
-export function readArchive(data: Uint8Array, limits = LIMITS): { files: SourceFile[]; skipped: string[] } {
+/** ZIP에서 점검에 쓰는 글자 파일만 읽는다. skipped는 읽어야 했지만 읽지 못한 파일, excluded는 건너뛴 빌드 결과 폴더 */
+export function readArchive(data: Uint8Array, limits = LIMITS): { files: SourceFile[]; skipped: string[]; excluded: string[] } {
   if (data.length > limits.compressed) throw new AnalyzeError('too-large')
   const entries = listEntries(data, limits.files)
   if (entries.some(({ path }) => isUnsafe(path))) throw new AnalyzeError('unsafe-path')
@@ -35,9 +35,16 @@ export function readArchive(data: Uint8Array, limits = LIMITS): { files: SourceF
 
   const files: SourceFile[] = []
   const skipped: string[] = []
+  const excluded = new Set<string>()
+  const packages = new Set(entries.flatMap(({ path }) => (/(^|\/)package\.json$/.test(path) ? [path.slice(0, -'package.json'.length)] : [])))
   let unpacked = 0
   for (const entry of entries) {
-    if (!READ.test(entry.path) || isExcluded(entry.path)) continue
+    if (!READ.test(entry.path) || NEVER.test(entry.path)) continue
+    const output = outputFolder(entry.path, packages)
+    if (output !== undefined) {
+      excluded.add(output)
+      continue
+    }
     const isSql = /\.sql$/i.test(entry.path)
     const bytes = unpack(data, entry, isSql ? Infinity : limits.file, (size) => {
       unpacked += size
@@ -47,19 +54,18 @@ export function readArchive(data: Uint8Array, limits = LIMITS): { files: SourceF
     if (content === undefined) skipped.push(entry.path)
     else files.push({ path: entry.path, content })
   }
-  return { files, skipped }
+  return { files, skipped, excluded: [...excluded] }
 }
 
 function isUnsafe(path: string): boolean {
   return path.startsWith('/') || /^[a-z]:/i.test(path) || path.includes('\0') || path.split('/').includes('..')
 }
 
-function isExcluded(path: string): boolean {
-  if (NEVER.test(path)) return true
-  // app/build처럼 화면 주소로 쓰인 폴더는 빌드 결과가 아니다.
+/** 빌드 결과 폴더. ZIP의 맨 위나 package.json 옆에 있을 때만 그렇게 본다. lib/build는 직접 쓴 코드일 수 있다. */
+function outputFolder(path: string, packages: Set<string>): string | undefined {
   const folders = path.split('/').slice(0, -1)
-  const output = folders.findIndex((name) => OUTPUT.test(name))
-  return output >= 0 && !folders.slice(0, output).some((name) => /^(?:app|pages|src)$/.test(name))
+  const at = folders.findIndex((name, i) => OUTPUT.test(name) && (i === 0 || packages.has(`${folders.slice(0, i).join('/')}/`)))
+  return at < 0 ? undefined : folders.slice(0, at + 1).join('/')
 }
 
 /** 목록은 파일 끝의 중앙 디렉터리에서 읽는다. */
@@ -85,6 +91,8 @@ function listEntries(data: Uint8Array, maxFiles: number): Entry[] {
       })
     at = nameEnd + view.getUint16(at + 30, true) + view.getUint16(at + 32, true)
   }
+  // 목록에 적힌 수보다 파일이 더 있으면 빠뜨린 채 점검하게 된다.
+  if (at !== end && !(at + 4 <= end && [0x06064b50, 0x05054b50].includes(view.getUint32(at, true)))) throw new AnalyzeError('not-zip')
   return entries
 }
 

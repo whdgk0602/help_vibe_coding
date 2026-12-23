@@ -36,6 +36,15 @@ test('점검할 코드나 진입점이 없으면 알린다', () => {
   expect(analyze(zip({ 'package.json': manifest, 'a.ts': '' })).notes).toEqual(['서버 코드의 로그인 확인. API 경로나 서버 함수를 찾지 못했습니다.'])
 })
 
+test('어디에 적혀 있든 비밀 키를 가린다', () =>
+  expect(JSON.stringify(analyze(zip({ 'package.json': JSON.stringify({ name: SECRET, dependencies: { next: '1' } }), [`${SECRET}/bad.ts`]: 'const = ;', 'supabase/migrations/1.sql': '' })))).not.toContain(SECRET))
+
+test('DB 점검에 쓸 것을 코드 분석보다 먼저 알린다', () => {
+  const order: string[] = []
+  analyze(zip({ 'package.json': manifest, 'supabase/migrations/1.sql': `select '${SECRET}'` }), (step) => order.push(step), (project) => order.push(JSON.stringify(project)))
+  expect(order).toEqual(['read', JSON.stringify({ name: 'shop', migrations: [{ path: 'supabase/migrations/1.sql', content: `select 'sb_secret_…'` }], notes: [] }), 'code'])
+})
+
 test('열 수 없는 ZIP과 지원하지 않는 프로젝트', () => {
   const kindOf = (data: Uint8Array) => {
     try {

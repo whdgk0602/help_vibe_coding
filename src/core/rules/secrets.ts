@@ -2,7 +2,27 @@ import type { SourceFile } from '../archive/read'
 import { children, lineAt, type Module, type Node, walk } from '../project/modules'
 import type { Finding } from '../rls/types'
 
-const KEY = /sb_secret_[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g
+/** 비밀 키 모양의 글자와 위치. 정규식 하나로 찾으면 'eyJ'가 반복될 때 지나치게 오래 걸린다. */
+function findKeys(text: string): { value: string; index: number }[] {
+  const found = [...text.matchAll(/sb_secret_[A-Za-z0-9_-]{20,}/g)].map((match) => ({ value: match[0], index: match.index }))
+  if (text.includes('.eyJ'))
+    for (const run of text.matchAll(/[A-Za-z0-9_.-]+/g)) {
+      const parts = run[0].split('.')
+      let offset = run.index
+      for (let i = 0; i + 2 < parts.length; i++) {
+        const start = parts[i]!.indexOf('eyJ')
+        if (start >= 0 && parts[i]!.length > start + 3 && /^eyJ./.test(parts[i + 1]!) && parts[i + 2]) {
+          const value = `${parts[i]!.slice(start)}.${parts[i + 1]}.${parts[i + 2]}`
+          found.push({ value, index: offset + start })
+          offset += parts[i]!.length + parts[i + 1]!.length + 2
+          i++
+        }
+        offset += parts[i]!.length + 1
+      }
+    }
+  return found.sort((a, b) => a.index - b.index)
+}
+
 const ROTATE = '코드에서 지우는 것으로 끝나지 않습니다. Supabase에서 키를 새로 만들고 이전 키를 폐기하세요.'
 const NOT_BUNDLED = /^(?:getServerSideProps|getStaticProps|getStaticPaths)$/
 
@@ -17,8 +37,11 @@ function isSecret(value: string): boolean {
 }
 
 function readPayload(token: string): { role?: unknown; iss?: unknown } | undefined {
+  // 역할이 적힌 내용은 이보다 짧을 수 없다. 키 모양이 수만 번 반복되는 파일에서 시간을 아낀다.
+  const payload = token.split('.')[1] ?? ''
+  if (payload.length < 20) return undefined
   try {
-    const value: unknown = JSON.parse(atob(token.split('.')[1]!.replaceAll('-', '+').replaceAll('_', '/')))
+    const value: unknown = JSON.parse(atob(payload.replaceAll('-', '+').replaceAll('_', '/')))
     return typeof value === 'object' && value !== null ? value : undefined
   } catch {
     return undefined
@@ -27,13 +50,17 @@ function readPayload(token: string): { role?: unknown; iss?: unknown } | undefin
 
 /** 비밀 키를 가린다. 판정에서 뺀 예시 값도 모양이 같으면 가린다. */
 export function maskSecrets(text: string): string {
-  return text.replace(KEY, (value) => {
-    if (value.startsWith('sb_secret_')) return 'sb_secret_…'
-    return readPayload(value)?.role === 'service_role' ? 'eyJ…(service_role)' : value
-  })
+  let masked = ''
+  let at = 0
+  for (const { value, index } of findKeys(text)) {
+    if (index < at || !(value.startsWith('sb_secret_') || readPayload(value)?.role === 'service_role')) continue
+    masked += text.slice(at, index) + (value.startsWith('sb_secret_') ? 'sb_secret_…' : 'eyJ…(service_role)')
+    at = index + value.length
+  }
+  return masked + text.slice(at)
 }
 
-const findSecrets = (text: string) => [...text.matchAll(KEY)].filter(([value]) => isSecret(value)).map((match) => match.index)
+const findSecrets = (text: string) => findKeys(text).filter(({ value }) => isSecret(value)).map(({ index }) => index)
 
 export const hasSecret = (text: string) => findSecrets(text).length > 0
 
@@ -65,15 +92,20 @@ export function checkSecrets(files: SourceFile[], modules: Map<string, Module>):
       add('exposed', module, offset, exposed(route.length > 1 ? `브라우저까지 이어지는 경로: ${route.join(' → ')}` : '이 파일은 브라우저로 내려갑니다.'))
   }
 
+  for (const file of files) {
+    if (!isServedAsIs(file.path, files)) continue
+    for (const offset of findSecrets(file.content)) add('exposed', file, offset, exposed('public 폴더의 파일은 누구나 그대로 받을 수 있습니다.'))
+  }
+
   const publicValues = new Set<string>()
   for (const file of files) {
-    const isEnv = /(^|\/)\.env[^/]*$/.test(file.path)
     for (const match of file.content.matchAll(/(NEXT_PUBLIC_\w+)["']?[ \t]*[:=][ \t]*(["'`]?)([^\s"'`]+)/g)) {
       const start = file.content.lastIndexOf('\n', match.index) + 1
       if (/^\s*(#|\/\/|\*)/.test(file.content.slice(start, match.index + 1))) continue
       const [first] = findSecrets(match[3]!)
       if (first !== undefined) add('exposed', file, match.index, exposed(`${match[1]}처럼 NEXT_PUBLIC_으로 시작하는 변수의 값은 브라우저로 내려갑니다.`))
-      if (first !== undefined || (isEnv && !isPlaceholder(match[3]!))) publicValues.add(match[1]!)
+      // 공개해도 되는 키인지 알 수 없는 값은 아래에서 확인 필요로 알린다.
+      if (first !== undefined || /^sb_publishable_/.test(match[3]!) || readPayload(match[3]!)?.role === 'anon') publicValues.add(match[1]!)
     }
   }
 
@@ -84,7 +116,7 @@ export function checkSecrets(files: SourceFile[], modules: Map<string, Module>):
       if (!/^NEXT_PUBLIC_\w*(SERVICE_ROLE|SECRET)/.test(name) || publicValues.has(name)) return
       add('public-name', module, node.start, {
         status: 'needs_review', severity: 'high', title: '비밀 키로 보이는 변수를 브라우저에서 씁니다',
-        impact: `${name}에 실제 비밀 키를 넣었다면 누구나 그 값을 볼 수 있습니다. 값은 ZIP에 없어 확인하지 못했습니다.`,
+        impact: `${name}에 실제 비밀 키를 넣었다면 누구나 그 값을 볼 수 있습니다. 값이 비밀 키인지는 확인하지 못했습니다.`,
         fix: { guidance: `이름에서 NEXT_PUBLIC_을 빼고 서버 코드에서만 쓰세요. 이미 배포했다면 ${ROTATE}` },
       })
     })
@@ -109,7 +141,13 @@ export function checkSecrets(files: SourceFile[], modules: Map<string, Module>):
   return [...findings.values()]
 }
 
-const isPlaceholder = (value: string) => /^[<[{(]|your|example|placeholder|change.?me|xxx/i.test(value)
+/** 앱의 public 폴더. 앱은 package.json이 있는 폴더다. */
+function isServedAsIs(path: string, files: SourceFile[]): boolean {
+  const app = /^((?:[^/]+\/)*?)public\/.*\.(?:[cm]?js|json)$/i.exec(path)?.[1]
+  if (app === undefined) return false
+  const manifests = files.filter((file) => /(^|\/)package\.json$/.test(file.path))
+  return manifests.length > 0 ? manifests.some((file) => file.path === `${app}package.json`) : !/(^|\/)(?:app|src|lib|server|pages)\//.test(app)
+}
 
 /** 앱 폴더나 src 바로 아래의 pages */
 const isPage = (path: string) => /^(?:(?!(?:app|src|lib|components|features)\/)[^/]+\/)*(?:src\/)?pages\/(?!api\/)/.test(path)
@@ -129,7 +167,7 @@ function browserRoutes(modules: Map<string, Module>): Map<string, string[]> {
     if (!module || module.directive === 'use server' || module.imports.some((i) => i.source === 'server-only')) continue
     const seen = requested.get(path) ?? new Set<string>()
     const fresh = names.filter((name) => !seen.has(name))
-    if (fresh.length === 0 && seen.size > 0) continue
+    if (fresh.length === 0 && requested.has(path)) continue
     for (const name of fresh) seen.add(name)
     requested.set(path, seen)
     if (!routes.has(path)) routes.set(path, route)
@@ -180,12 +218,32 @@ function provides(modules: Map<string, Module>, path: string, name: string, seen
   return found || module.imports.some((ref) => ref.reexports?.get('*') === '*' && ref.resolved !== undefined && provides(modules, ref.resolved, name, seen))
 }
 
-/** 브라우저에 남는 코드만 본다. pages의 데이터 함수는 빌드할 때 빠진다. */
+/** 브라우저에 남는 구문. pages의 데이터 함수와, 그 함수만 쓰던 선언은 빌드할 때 빠진다. */
+function bundledStatements(module: Module): Node[] {
+  const all = children(module.ast)
+  if (!isPage(module.path)) return all
+  const namesOf = (declaration: Node | undefined): string[] => (declaration?.declarations as Node[] | undefined)?.map((d) => (d.id.name as string | undefined) ?? '') ?? [declaration?.id?.name ?? '']
+  const uses = new Map(all.map((statement) => {
+    const names = new Set<string>()
+    walk(statement, (node) => { if (node.type === 'Identifier' || node.type === 'JSXIdentifier') names.add(node.name) })
+    return [statement, names]
+  }))
+  const removed = new Set(all.filter((s) => s.type === 'ExportNamedDeclaration' && NOT_BUNDLED.test(namesOf(s.declaration)[0]!)))
+  for (let before = -1; before !== removed.size;) {
+    before = removed.size
+    for (const statement of all) {
+      if (removed.has(statement) || !/^(Variable|Function|Class)Declaration$/.test(statement.type)) continue
+      const names = namesOf(statement)
+      const usedBy = (list: Iterable<Node>) => [...list].some((other) => other !== statement && names.some((name) => uses.get(other)!.has(name)))
+      if (names.every(Boolean) && usedBy(removed) && !usedBy(all.filter((s) => !removed.has(s)))) removed.add(statement)
+    }
+  }
+  return all.filter((statement) => !removed.has(statement))
+}
+
+/** 브라우저에 남는 코드만 본다. */
 function walkBundled(module: Module, visit: (node: Node) => void) {
-  const page = isPage(module.path)
-  for (const statement of children(module.ast)) {
-    const declared: Node | undefined = statement.type === 'ExportNamedDeclaration' ? statement.declaration : undefined
-    if (page && NOT_BUNDLED.test(declared?.id?.name ?? declared?.declarations?.[0]?.id?.name ?? '')) continue
+  for (const statement of bundledStatements(module)) {
     walk(statement, (node) => {
       if (node.type === 'ImportDeclaration') return false
       visit(node)

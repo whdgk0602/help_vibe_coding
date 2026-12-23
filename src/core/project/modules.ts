@@ -9,6 +9,8 @@ export interface ImportRef {
   source: string
   /** 업로드한 파일 중 어느 것인지. 외부 패키지면 없다. */
   resolved?: string
+  /** 프로젝트의 코드여야 하는데 ZIP에서 찾지 못했다. */
+  missing?: boolean
   /** 가져온 이름. '*'는 전부 */
   names: string[]
   /** 다시 내보내기만 하는 구문. 내보내는 이름 → 원래 이름. export *는 '*' → '*' */
@@ -44,28 +46,48 @@ export function walk(root: Node, visit: (node: Node) => boolean | void) {
   const stack = [root]
   while (stack.length > 0) {
     const node = stack.pop()!
-    if (visit(node) !== false) stack.push(...children(node).reverse())
+    // 항목이 수십만 개인 배열도 있으므로 한꺼번에 펼치지 않는다.
+    if (visit(node) !== false) for (const child of children(node).reverse()) stack.push(child)
   }
 }
 
 export const lineAt = (content: string, offset: number) => content.slice(0, offset).split('\n').length
 
-export function loadModules(files: SourceFile[]): { modules: Map<string, Module>; unparsed: string[] } {
+/** 코드 전체의 한도. 구문 트리는 원문보다 훨씬 커서 메모리가 부족해질 수 있다. */
+const MAX_CODE = 15 * 1024 ** 2
+
+export function loadModules(files: SourceFile[], maxCode = MAX_CODE): { modules: Map<string, Module>; unparsed: string[] } {
   const resolve = createResolver(files)
   const modules = new Map<string, Module>()
   const unparsed: string[] = []
-  for (const { path, content } of files) {
-    if (!CODE.test(path) || /\.d\.[cm]?ts$/i.test(path)) continue
-    const ast = parseCode(path, content)
-    if (!ast) {
-      unparsed.push(path)
-      continue
-    }
-    const names = (ast.program.directives as Node[]).map((d) => d.value.value as string)
-    const directive = (['use client', 'use server'] as const).find((name) => names.includes(name))
-    modules.set(path, { path, content, ast: ast.program, directive, ...readImports(ast.program, (source) => resolve(path, source)) })
+  const code = files.filter(({ path }) => CODE.test(path) && !/\.d\.[cm]?ts$/i.test(path))
+  // 한도를 넘으면 큰 파일부터 건너뛴다. 직접 쓴 코드는 대개 작다.
+  const kept = new Set<SourceFile>()
+  let total = 0
+  for (const file of code.toSorted((a, b) => a.content.length - b.content.length)) {
+    total += file.content.length
+    if (total <= maxCode) kept.add(file)
+  }
+  for (const file of code) {
+    const { path, content } = file
+    const module = kept.has(file) ? readModule(path, content, (source) => resolve(path, source)) : undefined
+    if (module) modules.set(path, module)
+    else unparsed.push(path)
   }
   return { modules, unparsed }
+}
+
+/** 읽을 수 없으면 undefined. 한 파일 때문에 전체 점검이 멈추지 않게 한다. */
+function readModule(path: string, content: string, resolve: Resolve): Module | undefined {
+  try {
+    const ast = parseCode(path, content)
+    if (!ast) return undefined
+    const names = (ast.program.directives as Node[]).map((d) => d.value.value as string)
+    const directive = (['use client', 'use server'] as const).find((name) => names.includes(name))
+    return { path, content, ast: ast.program, directive, ...readImports(ast.program, resolve) }
+  } catch {
+    return undefined
+  }
 }
 
 const CODE = /\.(?:[cm]?[jt]s|[jt]sx)$/i
@@ -83,7 +105,9 @@ function parseCode(path: string, content: string): Node | undefined {
   }
 }
 
-function readImports(program: Node, resolve: (source: string) => string | undefined): Pick<Module, 'imports' | 'imported'> {
+type Resolve = (source: string) => Pick<ImportRef, 'resolved' | 'missing'>
+
+function readImports(program: Node, resolve: Resolve): Pick<Module, 'imports' | 'imported'> {
   const imports: ImportRef[] = []
   const imported: Module['imported'] = new Map()
   const used = new Set<string>()
@@ -95,7 +119,7 @@ function readImports(program: Node, resolve: (source: string) => string | undefi
     return undefined
   })
   const add = (source: string, names: string[], reexports?: Map<string, string>) => {
-    const ref: ImportRef = { source, resolved: resolve(source), names, ...(reexports && { reexports }) }
+    const ref: ImportRef = { source, ...resolve(source), names, ...(reexports && { reexports }) }
     imports.push(ref)
     return ref
   }
@@ -145,18 +169,18 @@ const EXTENSIONS = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.
 
 function createResolver(files: SourceFile[]) {
   const paths = new Set(files.filter(({ path }) => CODE.test(path)).map(({ path }) => path))
-  const configs = new Map<string, { base?: string; paths: [string, string[]][] }>()
+  const configs = new Map<string, PathConfig>()
   const packages: { name: string; folder: string }[] = []
+  const installed = new Set<string>()
+  const texts = new Map(files.map(({ path, content }) => [path, content]))
   for (const { path, content } of files) {
     const folder = folderOf(path)
     if (/(^|\/)(ts|js)config\.json$/.test(path) && !(configs.has(folder) && path.endsWith('jsconfig.json'))) {
-      const options = parseObject(content)?.compilerOptions as { baseUrl?: unknown; paths?: unknown } | undefined
-      const base = typeof options?.baseUrl === 'string' ? join(folder, options.baseUrl) : undefined
-      const entries = Object.entries((options?.paths ?? {}) as Record<string, unknown>)
-        .map(([key, targets]): [string, string[]] => [key, (Array.isArray(targets) ? targets : []).filter((t) => typeof t === 'string').map((t) => join(base ?? folder, t))])
-      configs.set(folder, { base, paths: entries })
+      configs.set(folder, readConfig(path, content, texts))
     } else if (/(^|\/)package\.json$/.test(path)) {
-      const name = parseObject(content)?.name
+      const manifest = parseObject(content)
+      const name = manifest?.name
+      for (const key of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) for (const one of Object.keys((manifest?.[key] ?? {}) as object)) installed.add(one)
       if (typeof name === 'string') packages.push({ name, folder })
     }
   }
@@ -165,7 +189,7 @@ function createResolver(files: SourceFile[]) {
     const bases = /\.[cm]?jsx?$/.test(target) ? [target, target.replace(/\.([cm]?)js(x?)$/, '.$1ts$2'), target.replace(/\.js$/, '.tsx')] : [target]
     return bases.flatMap((base) => EXTENSIONS.map((extension) => base + extension)).find((path) => paths.has(path))
   }
-  return (from: string, source: string): string | undefined => {
+  const locate = (from: string, source: string): string | undefined => {
     if (/^\.{1,2}(\/|$)/.test(source)) return find(join(folderOf(from), source))
     for (let folder = folderOf(from); ; folder = folderOf(folder)) {
       const config = configs.get(folder)
@@ -188,6 +212,47 @@ function createResolver(files: SourceFile[]) {
       return find(join(folder, rest)) ?? find(join(folder, `src/${rest}`))
     }
     return undefined
+  }
+  const aliases = [...configs.values()].flatMap((config) => config.paths.map(([key]) => key)).filter((key) => key !== '*')
+  /** 외부 패키지가 아니라 프로젝트의 코드를 가리키는지 */
+  const isOwn = (source: string) => {
+    if (/^(\.{1,2}(\/|$)|[@~]\/|#)/.test(source)) return true
+    const name = source.split('/').slice(0, source.startsWith('@') ? 2 : 1).join('/')
+    if (packages.some((one) => one.name === name)) return true
+    if (installed.has(name)) return false
+    return aliases.some((key) => (key.endsWith('*') ? source.startsWith(key.slice(0, -1)) : source === key)) || (installed.size > 0 && source.startsWith('@'))
+  }
+  return (from: string, source: string): Pick<ImportRef, 'resolved' | 'missing'> => {
+    const resolved = locate(from, source)
+    if (resolved) return { resolved }
+    // 그림이나 CSS는 코드가 아니다.
+    const isCode = !/\.\w+$/.test(source) || CODE.test(source)
+    return isCode && isOwn(source) ? { missing: true } : {}
+  }
+}
+
+interface PathConfig {
+  base?: string
+  paths: [string, string[]][]
+}
+
+/** extends로 이어지는 설정까지 읽는다. 패키지로 배포된 설정은 ZIP에 없다. */
+function readConfig(path: string, content: string, texts: Map<string, string>, depth = 0): PathConfig {
+  const folder = folderOf(path)
+  const config = parseObject(content)
+  const parents = [config?.extends].flat().filter((one) => typeof one === 'string' && one.startsWith('.')) as string[]
+  const inherited = parents.flatMap((one) => {
+    const target = join(folder, one)
+    const found = [target, `${target}.json`, `${target}/tsconfig.json`].find((p) => texts.has(p))
+    return found && depth < 5 ? [readConfig(found, texts.get(found)!, texts, depth + 1)] : []
+  })
+  const options = config?.compilerOptions as { baseUrl?: unknown; paths?: unknown } | undefined
+  const base = typeof options?.baseUrl === 'string' ? join(folder, options.baseUrl) : inherited.findLast((one) => one.base !== undefined)?.base
+  if (typeof options?.paths !== 'object' || options.paths === null) return { base, paths: inherited.findLast((one) => one.paths.length > 0)?.paths ?? [] }
+  return {
+    base,
+    paths: Object.entries(options.paths as Record<string, unknown>)
+      .map(([key, targets]): [string, string[]] => [key, (Array.isArray(targets) ? targets : []).filter((t) => typeof t === 'string').map((t) => join(base ?? folder, t))]),
   }
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { detectProject } from '../../src/core/project/detect'
+import { loadModules } from '../../src/core/project/modules'
 import { load, sources } from '../helpers/code'
 
 const app = (name = 'shop') => JSON.stringify({ name, dependencies: { next: '16.0.0' } })
@@ -52,6 +53,9 @@ describe('import를 따라간다', () => {
       'x/src/a.ts': `import b from '@/b'; import l from '~lib'; import u from 'util/u'; b(l, u, "https://a")`, 'x/src/b.ts': '', 'x/lib/main.ts': '', 'x/util/u.ts': '',
     }, 'x/src/a.ts')).toEqual(['x/src/b.ts', 'x/lib/main.ts', 'x/util/u.ts']))
 
+  test('tsconfig의 extends', () =>
+    expect(resolved({ 'tsconfig.base.json': '{"compilerOptions":{"baseUrl":".","paths":{"@lib/*":["libs/*"]}}}', 'web/tsconfig.json': '{"extends":"../tsconfig.base.json","compilerOptions":{"strict":true}}', 'web/a.ts': `import b from '@lib/b'; b()`, 'libs/b.ts': '' }, 'web/a.ts')).toEqual(['libs/b.ts']))
+
   test('tsconfig가 없어도 @/는 앱 폴더나 src로 본다', () =>
     expect(resolved({ 'x/package.json': app(), 'x/app/a.ts': `import b from '@/lib/b'; b()`, 'x/lib/b.ts': '' }, 'x/app/a.ts')).toEqual(['x/lib/b.ts']))
 
@@ -76,6 +80,14 @@ describe('import를 따라간다', () => {
     const { modules } = load({ 'a.tsx': `'use client'\nimport { b } from './b'; export const a = <b.X />`, 'b.ts': `"use server"\nimport { a } from './a'; export const b = a` })
     expect(modules.get('a.tsx')).toMatchObject({ directive: 'use client', imports: [{ resolved: 'b.ts' }] })
     expect(modules.get('b.ts')?.directive).toBe('use server')
+  })
+
+  test('항목이 아주 많은 파일도 읽는다', () =>
+    expect(load({ 'a.ts': `export const p = [${'1,'.repeat(200_000)}]` })).toMatchObject({ unparsed: [] }))
+
+  test('코드가 너무 많으면 큰 파일부터 건너뛰고 알린다', () => {
+    const { modules, unparsed } = loadModules(sources({ 'big.ts': `// ${'x'.repeat(900)}`, 'a.ts': '', 'b.ts': '// x' }), 500)
+    expect([[...modules.keys()], unparsed]).toEqual([['a.ts', 'b.ts'], ['big.ts']])
   })
 
   test('읽을 수 없는 코드를 알리고 나머지는 계속한다', () => {

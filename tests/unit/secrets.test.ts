@@ -63,6 +63,9 @@ describe('브라우저에 들어가지 않는 코드', () => {
   ] as [string, Record<string, string>][])('%s → 확인 필요', (_, files) =>
     expect(check(files)).toMatchObject([{ status: 'needs_review', severity: 'medium', ruleId: 'secrets/hardcoded' }]))
 
+  test('pages에서 데이터 함수만 쓰는 값', () =>
+    expect(summary({ 'pages/a.tsx': `const db = createClient(url, '${SECRET}')\nexport default () => null\nexport async function getServerSideProps() { return db.x() }` })).toEqual([['needs_review', 'secrets/hardcoded', 'pages/a.tsx:1']]))
+
   test('다시 내보낸 이름을 쓰면 따라간다', () =>
     expect(summary({ 'a.tsx': `'use client'\nimport { y } from './i'; y()`, 'i.ts': `export { x } from './x'; export { db as y } from './lib'; export * from './x'`, 'x.ts': 'export const x = 1', 'lib.ts': lib }))
       .toEqual([['confirmed', 'secrets/exposed', 'lib.ts:1']]))
@@ -75,6 +78,10 @@ describe('비밀 키 이름의 공개 변수', () => {
   test('값이 비밀 키면 확인됨 하나만, 공개용 키면 문제없음', () => {
     expect(summary({ 'a.tsx': page('NEXT_PUBLIC_SECRET'), '.env': `NEXT_PUBLIC_SECRET=${SECRET}` })).toEqual([['confirmed', 'secrets/exposed', '.env:1']])
     expect(summary({ 'a.tsx': page('NEXT_PUBLIC_SECRET'), '.env': `NEXT_PUBLIC_SECRET=${PUBLISHABLE}` })).toEqual(PASSED)
+  })
+  test('값이 있어도 공개용 키인지 알 수 없으면 확인 필요', () => {
+    for (const value of ['some-real-jwt-secret-value', '$SUPABASE_SERVICE_ROLE_KEY'])
+      expect(summary({ 'a.tsx': page('NEXT_PUBLIC_SUPABASE_JWT_SECRET'), '.env': `NEXT_PUBLIC_SUPABASE_JWT_SECRET=${value}` })).toEqual([['needs_review', 'secrets/public-name', 'a.tsx:2']])
   })
   test('서버 코드만 쓰면 보고하지 않는다', () => expect(summary({ 'a.ts': page('NEXT_PUBLIC_SECRET').slice(13) })).toEqual(PASSED))
 })
@@ -89,6 +96,19 @@ test('서버용 환경 변수의 비밀 키는 있어야 할 자리에 있는 �
   expect(summary({ 'example-app/.env': `SUPABASE_SERVICE_ROLE_KEY=${SERVICE}\n# NEXT_PUBLIC_OLD=${SECRET}`, 'a.ts': '' })).toEqual(PASSED))
 
 test('코드가 없으면 결과도 없다', () => expect(check({ 'supabase/migrations/1.sql': 'select 1' })).toEqual([]))
+
+test('public 폴더의 파일은 그대로 공개된다', () =>
+  expect(summary({ 'web/public/app.js': `const k = '${SECRET}'`, 'src/public/a.js': '' })).toEqual([['confirmed', 'secrets/exposed', 'web/public/app.js:1']]))
+
+test('이름 없이 서로 import하는 파일에서 멈추지 않는다', () =>
+  expect(summary({ 'a.tsx': `'use client'\nimport './b'`, 'b.ts': `import './c'`, 'c.ts': `import './b'` })).toEqual(PASSED))
+
+test('키처럼 보이는 글자가 길게 이어져도 빨리 끝난다', () => {
+  const started = performance.now()
+  maskSecrets('eyJ'.repeat(200_000))
+  maskSecrets('eyJa.'.repeat(100_000))
+  expect(performance.now() - started).toBeLessThan(1000)
+})
 
 test('키를 가려도 줄 수와 공개용 키는 그대로다', () =>
   expect(maskSecrets(`a '${SECRET}'\nb '${SERVICE}' ${PUBLISHABLE}`)).toBe(`a 'sb_secret_…'\nb 'eyJ…(service_role)' ${PUBLISHABLE}`))

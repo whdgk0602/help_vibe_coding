@@ -1,4 +1,4 @@
-import type { Analysis } from '../core/analyze'
+import type { Analysis, ProjectSummary } from '../core/analyze'
 import type { AnalyzeErrorKind } from '../core/errors'
 import type { SqlFile } from '../core/rls/migrate'
 import type { ScanResult, VerifyResult } from '../core/rls/scan'
@@ -19,6 +19,8 @@ export type EngineResponse =
 
 export type CodeResponse =
   | { type: 'progress'; step: 'read' | 'code' }
+  /** ZIP을 읽었다. 코드 분석이 실패해도 DB 점검은 할 수 있다. */
+  | { type: 'project'; project: ProjectSummary }
   | { type: 'done'; analysis: Analysis }
   | { type: 'rejected'; kind: AnalyzeErrorKind }
   | { type: 'failed'; message: string }

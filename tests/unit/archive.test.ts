@@ -32,11 +32,14 @@ describe('읽을 파일을 고른다', () => {
   test('설치된 패키지, 빌드 결과, 그림은 읽지 않는다', () =>
     expect(paths(zip({
       'node_modules/x.js': '', 'web/node_modules/x/a.js': '', '.git/a.js': '', '.next/a.js': '', 'dist/a.js': '', 'web/build/a.js': '',
-      'a.png': '', '__MACOSX/a.ts': '', 'src/._a.ts': '', 'a.ts': '',
-    }))).toEqual(['a.ts']))
+      'web/package.json': '{}', '.vercel/a.js': '', '.open-next/a.js': '', 'a.png': '', '__MACOSX/a.ts': '', 'src/._a.ts': '', 'a.ts': '',
+    }))).toEqual(['web/package.json', 'a.ts']))
 
-  test('앱 안의 build, out 폴더는 화면 주소일 수 있으므로 읽는다', () =>
-    expect(paths(zip({ 'app/build/route.ts': '', 'src/app/out/route.ts': '' }))).toHaveLength(2))
+  test('앱의 맨 위에 있지 않은 build, out, coverage 폴더는 빌드 결과가 아니므로 읽는다', () =>
+    expect(paths(zip({ 'app/build/route.ts': '', 'src/app/out/route.ts': '', 'lib/coverage/actions.ts': '' }))).toHaveLength(3))
+
+  test('건너뛴 빌드 폴더를 알린다', () =>
+    expect(readArchive(zip({ 'x/package.json': '{}', 'x/dist/a.js': '', 'x/dist/b.js': '', 'x/dist/c.css': '' })).excluded).toEqual(['x/dist']))
 
   test('역슬래시로 구분한 Windows ZIP도 읽는다', () =>
     expect(paths(zip({ 'src\\a.ts': '' }))).toEqual(['src/a.ts']))
@@ -50,7 +53,7 @@ describe('읽을 파일을 고른다', () => {
 describe('읽지 못한 코드를 알린다', () => {
   test('너무 크거나 글자를 알 수 없는 코드', () =>
     expect(readArchive(zip({ 'big.ts': 'x'.repeat(3 * 1024 ** 2), 'bad.ts': new Uint8Array([0xb0, 0xa1]), 'ok.ts': '' })))
-      .toEqual({ files: [{ path: 'ok.ts', content: '' }], skipped: ['big.ts', 'bad.ts'] }))
+      .toEqual({ files: [{ path: 'ok.ts', content: '' }], skipped: ['big.ts', 'bad.ts'], excluded: [] }))
 
   test('SQL은 크거나 다른 인코딩이어도 건너뛰지 않는다', () => {
     const utf16 = new Uint8Array([0xff, 0xfe, ...new Uint8Array(new Uint16Array([...'select 1'].map((c) => c.charCodeAt(0))).buffer)])
@@ -71,6 +74,13 @@ describe('위험한 ZIP을 거부한다', () => {
     const whole = zip({ 'a.ts': 'abc'.repeat(100), 'b.ts': 'x' })
     expect(kindOf(whole.slice(0, -30))).toBe('not-zip')
     expect(kindOf(whole.slice(40))).toBe('not-zip')
+  })
+
+  test('목록에서 파일 수를 줄여 적은 ZIP', () => {
+    const data = zip({ 'a.ts': '', 'b.ts': '' })
+    const view = new DataView(data.buffer)
+    view.setUint16(data.length - 22 + 10, 1, true)
+    expect(kindOf(data)).toBe('not-zip')
   })
 
   test('내용이 손상된 파일', () => {
