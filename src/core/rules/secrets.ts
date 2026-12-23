@@ -35,6 +35,8 @@ export function maskSecrets(text: string): string {
 
 const findSecrets = (text: string) => [...text.matchAll(KEY)].filter(([value]) => isSecret(value)).map((match) => match.index)
 
+export const hasSecret = (text: string) => findSecrets(text).length > 0
+
 /** 파일의 한 줄을 근거로 보여줄 수 있게 가리고 줄인다. */
 export function excerptAt(content: string, line: number): string {
   const text = maskSecrets(content.split('\n')[line - 1] ?? '').trim()
