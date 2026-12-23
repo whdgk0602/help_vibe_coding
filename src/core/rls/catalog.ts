@@ -28,7 +28,9 @@ export interface Check {
 
 export interface Owner {
   column: string
-  source: 'fk' | 'policy' | 'name'
+  /** parent: 회원과 1:1인 테이블(via)을 거쳐 소유자를 알 수 있음 */
+  source: 'fk' | 'policy' | 'name' | 'parent'
+  via?: { table: string; column: string; owner: string }
 }
 
 export interface TableInfo {
@@ -119,6 +121,7 @@ export async function readCatalog(db: PGlite): Promise<Catalog> {
     owner: null,
   }))
   for (const table of tables) table.owner = inferOwner(table, tables)
+  for (const table of tables) table.owner ??= ownerViaParent(table, tables)
   const names = async (sql: string) => (await db.query<{ name: string }>(sql)).rows.map((row) => row.name)
   return { tables, unsafeViews: await names(VIEWS), definerFunctions: await names(FUNCTIONS) }
 }
@@ -126,9 +129,10 @@ export async function readCatalog(db: PGlite): Promise<Catalog> {
 const OWNER_NAMES = ['user_id', 'owner_id', 'author_id', 'created_by', 'profile_id', 'userId', 'ownerId']
 
 function inferOwner(table: TableInfo, tables: TableInfo[]): Owner | null {
+  const elsewhere = table.columns.filter((column) => column.fk && !pointsToUser(column, tables)).map((column) => column.name)
   const inPolicy = table.columns
     .map((column) => column.name)
-    .filter((name) => table.policies.some((p) => comparesOwner(p.using, name) || comparesOwner(p.check, name)))
+    .filter((name) => !elsewhere.includes(name) && table.policies.some((p) => comparesOwner(p.using, name) || comparesOwner(p.check, name)))
   const candidates = table.columns.filter((column) => pointsToUser(column, tables)).map((column) => column.name)
 
   if (candidates.length > 0) {
@@ -140,8 +144,21 @@ function inferOwner(table: TableInfo, tables: TableInfo[]): Owner | null {
     return named ? { column: named, source: 'fk' } : null
   }
   if (inPolicy.length > 0) return inPolicy.length === 1 ? { column: inPolicy[0]!, source: 'policy' } : null
-  const named = OWNER_NAMES.find((name) => table.columns.some((column) => column.name === name))
+  const named = OWNER_NAMES.find((name) => !elsewhere.includes(name) && table.columns.some((column) => column.name === name))
   return named ? { column: named, source: 'name' } : null
+}
+
+/** profiles(id, user_id unique)처럼 별도 id를 쓰는 1:1 테이블을 참조하는 컬럼을 소유자로 본다. */
+function ownerViaParent(table: TableInfo, tables: TableInfo[]): Owner | null {
+  const candidates = table.columns.flatMap((column): Owner[] => {
+    const parent = column.fk && tables.find((t) => t.name === column.fk!.table)
+    const owner = parent?.owner
+    if (!parent || parent === table || owner?.source !== 'fk') return []
+    const oneToOne = [parent.primaryKey, ...parent.uniques].some((key) => key.length === 1 && key[0] === owner.column)
+    return oneToOne ? [{ column: column.name, source: 'parent', via: { ...column.fk!, owner: owner.column } }] : []
+  })
+  if (candidates.length === 1) return candidates[0]!
+  return candidates.find((owner) => OWNER_NAMES.includes(owner.column)) ?? null
 }
 
 /** 외래 키를 따라가면 auth.users.id에 닿는지 확인한다. */

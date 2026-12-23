@@ -29,7 +29,7 @@ export async function runAs(
       }
     }
     await db.query(`select set_config('request.jwt.claims', $1, true)`, [JSON.stringify(identity)])
-    await db.exec(`set local role ${identity.role}`)
+    await db.exec(`set local row_security = on; set local role ${identity.role}`)
     const result = await db.query<Record<string, unknown>>(sql)
     const success = { ok: true as const, rows: result.rows, affected: result.affectedRows ?? 0 }
     if (!adminCheck) return success

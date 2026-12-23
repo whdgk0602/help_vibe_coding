@@ -18,6 +18,8 @@ export interface AttackResult {
   columns?: string[]
   /** WHERE 없는 요청에서만 성공함. Supabase API는 기본 설정에서 이런 요청을 막는다. */
   blind?: boolean
+  /** 행이 이 조건을 만족하는 상태일 때만 성공함 (정책 식) */
+  condition?: string
   code?: string
   message?: string
 }

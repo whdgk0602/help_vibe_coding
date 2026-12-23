@@ -17,7 +17,7 @@ export interface SqlFile {
   content: string
 }
 
-export type FailureScope = 'ignored' | 'all' | { tables: string[] }
+export type FailureScope = 'ignored' | 'all' | { tables: string[] } | { view: string } | { definer: string }
 
 export interface MigrationFailure {
   file: string
@@ -64,6 +64,11 @@ export async function runMigrations(db: PGlite, files: SqlFile[]): Promise<Migra
   for (const file of sortFiles(files)) {
     for (const { sql, line } of splitSql(file.content)) {
       if (/^(begin|start\s+transaction|commit|end|rollback)\b(?!\s+(to|prepared))/i.test(sql)) continue
+      if (/^copy\b[\s\S]*\bfrom\s+stdin\b/i.test(sql)) {
+        // 데이터가 따라오는 COPY는 실행하면 입력을 기다리며 멈춘다. 데이터는 점검에 필요 없다.
+        failures.push({ file: file.path, line, code: 'SKIPPED', message: 'COPY 데이터는 건너뛰었습니다', scope: 'ignored' })
+        continue
+      }
       try {
         await db.exec(sql)
       } catch (error) {
@@ -73,7 +78,9 @@ export async function runMigrations(db: PGlite, files: SqlFile[]): Promise<Migra
         })
       }
     }
-    await db.exec(`reset role; ${SEARCH_PATH}`)
+    // 덤프에 흔한 set row_security = off 같은 세션 설정이 공격 결과를 바꾸지 않게 한다.
+    await db.exec('reset session authorization'); await db.exec('reset role'); await db.exec('reset all')
+    await db.exec(SEARCH_PATH)
   }
   return failures
 }
@@ -91,6 +98,11 @@ const IGNORED = [
   '^(create|drop|alter) extension\\b', '^comment on\\b', '^(create|alter|drop) publication\\b', '^set\\b', '^notify\\b',
   '^(insert|update|delete|copy|truncate)\\b', '^select (cron|net|pgmq|vault|realtime)\\s*\\.',
   '^(create|alter|drop) policy (if exists )?NAME on storage\\s*\\.',
+  // 아래 구문이 실패하면 이를 쓰는 테이블과 정책도 스스로 실패해 따로 기록된다.
+  '^(create|alter|drop) (type|domain|schema|sequence|role|collation|cast|aggregate|event)\\b',
+  '^(create|alter|drop) (or replace )?(function|procedure)\\b', '^(create|alter|drop) (or replace )?(materialized )?view\\b',
+  '^(grant|revoke)\\b[\\s\\S]*? on (all )?(function|functions|procedure|routine|routines|sequence|sequences|type|language|database|foreign)\\b',
+  '^(grant|revoke)\\b[\\s\\S]*? on schema (?!"?public\\b)', '^(grant|revoke)\\b[\\s\\S]*? in schema (?!"?public\\b)',
 ].map(pattern)
 
 const TABLE = [
@@ -100,6 +112,9 @@ const TABLE = [
   `^(?:create|drop) (?:or replace )?(?:constraint )?trigger (?:if exists )?${PART}\\b[\\s\\S]*? on NAME`,
   '^create (?:unique )?index\\b[\\s\\S]*? on (?:only )?NAME',
 ].map(pattern)
+
+const VIEW = pattern('^create (?:or replace )?(?:materialized )?view (?:if not exists )?NAME')
+const FUNCTION = pattern('^create (?:or replace )?function NAME')
 
 const GRANT = new RegExp(
   String.raw`^(?:grant|revoke)\s[\s\S]*?\son\s+(?:table\s+)?((?:${NAME})(?:\s*,\s*${NAME})*)\s+(?:to|from)\s`, 'iu')
@@ -117,6 +132,10 @@ export function tablesOf(sql: string): string[] {
 
 function scopeOf(sql: string): FailureScope {
   const text = stripComments(sql)
+  const view = VIEW.exec(text)
+  if (view) return { view: normalizeName(view[1]!) }
+  const definer = /\bsecurity\s+definer\b/i.test(text) && !/\breturns\s+(event_)?trigger\b/i.test(text) && FUNCTION.exec(text)
+  if (definer) return { definer: normalizeName(definer[1]!) }
   if (IGNORED.some((regex) => regex.test(text))) return 'ignored'
   const tables = tablesOf(sql)
   return tables.length > 0 ? { tables } : 'all'
@@ -129,6 +148,6 @@ function normalizeName(raw: string): string {
 }
 
 function stripComments(sql: string): string {
-  return sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\//g, (token) =>
+  return sql.replace(/'[^']*'|"[^"]*"|--[^\n]*|\/\*[\s\S]*?\*\//g, (token) =>
     token.startsWith('--') || token.startsWith('/*') ? ' ' : token).trim()
 }

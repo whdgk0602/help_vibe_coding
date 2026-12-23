@@ -31,25 +31,40 @@ export async function seed(db: PGlite, catalog: Catalog): Promise<SeedResult> {
       const rowA = await prepareRow(db, table, result, USER_A)
       const rowB = await prepareRow(db, table, result, USER_B)
       result.tables.set(table.name, { rowA, rowB, insertAsA: {} })
-      const probe = await insertRow(db, table, result, USER_A, 3, replaceOwnerRow(table))
+      const probe = await insertRow(db, table, result, USER_A, 3, removeOwnerRow(table, ownerValue(table, result, USER_A)))
       result.tables.set(table.name, { rowA, rowB, insertAsA: probe.input })
     } catch (error) {
       result.tables.delete(table.name)
       result.failed.set(table.name, (error as Error).message)
     }
   }
+  await refreshRows(db, catalog, result)
   return result
 }
 
+/** 뒤에 넣은 행의 트리거가 앞의 행을 바꿨을 수 있으므로 마지막 상태를 다시 읽는다. */
+async function refreshRows(db: PGlite, catalog: Catalog, result: SeedResult) {
+  for (const table of catalog.tables) {
+    const seeded = result.tables.get(table.name)
+    const keys = table.primaryKey.length > 0 ? table.primaryKey : table.owner ? [table.owner.column] : []
+    if (!seeded || keys.length === 0) continue
+    for (const key of ['rowA', 'rowB'] as const) {
+      const where = keys.map((name) => `${ident(name)}::text = ${sqlValue(seeded[key][name]!)}`).join(' and ')
+      const { rows } = await db.query<Row>(`select ${textColumns(table)} from ${tableSql(table.name)} where ${where} limit 1`)
+      if (rows[0]) seeded[key] = rows[0]
+    }
+  }
+}
+
 /**
- * 1인 1행 테이블이면 A의 기존 행을 지우는 SQL. 지우지 않으면 정책이 열려 있어도 중복 키 오류가 난다.
+ * 1인 1행 테이블이면 이 소유자의 기존 행을 지우는 SQL. 지우지 않으면 정책이 열려 있어도 중복 키 오류가 난다.
  * 관리자 권한으로, 롤백할 트랜잭션 안에서만 실행한다.
  */
-export function replaceOwnerRow(table: TableInfo): string | undefined {
+export function removeOwnerRow(table: TableInfo, ownerValue: string | null | undefined): string | undefined {
   const owner = table.owner?.column
-  if (!owner || ![table.primaryKey, ...table.uniques].some((key) => key.includes(owner))) return undefined
+  if (!owner || ownerValue == null || ![table.primaryKey, ...table.uniques].some((key) => key.includes(owner))) return undefined
   return `set local session_replication_role = replica;
-    delete from ${tableSql(table.name)} where ${ident(owner)} = ${literal(USER_A)};
+    delete from ${tableSql(table.name)} where ${ident(owner)} = ${literal(ownerValue)};
     set local session_replication_role = origin;`
 }
 
@@ -97,10 +112,18 @@ function dependsOn(from: TableInfo, target: TableInfo, byName: Map<string, Table
   })
 }
 
+/** 소유자 컬럼에 들어갈 값. 보통 회원 id이고, 별도 id를 쓰는 프로필을 거치면 그 프로필의 id */
+function ownerValue(table: TableInfo, done: SeedResult, user: string): string | null | undefined {
+  if (!table.owner?.via) return user
+  const parent = done.tables.get(table.owner.via.table)
+  return parent && (user === USER_A ? parent.rowA : parent.rowB)[table.owner.via.column]
+}
+
 async function prepareRow(db: PGlite, table: TableInfo, done: SeedResult, user: string): Promise<Row> {
-  if (table.owner) {
+  const owner = ownerValue(table, done, user)
+  if (table.owner && owner != null) {
     const existing = await db.query<Row>(
-      `select ${textColumns(table)} from ${tableSql(table.name)} where ${ident(table.owner.column)}::text = ${literal(user)} limit 1`)
+      `select ${textColumns(table)} from ${tableSql(table.name)} where ${ident(table.owner.column)}::text = ${literal(owner)} limit 1`)
     if (existing.rows[0]) return existing.rows[0]
   }
   return (await insertRow(db, table, done, user, user === USER_A ? 1 : 2)).row
@@ -161,13 +184,15 @@ function buildInput(
   const input: Row = {}
   for (const column of table.columns) {
     if (column.generated) continue
-    if (column.name === table.owner?.column) {
+    if (column.name === table.owner?.column && !table.owner.via) {
       input[column.name] = user
       continue
     }
     if (column.hasDefault) continue
     const required = column.notNull || table.primaryKey.includes(column.name)
     if (onlyRequired && !required && !sensitiveLabel(column.name)) continue
+    // deleted_at, archived_at 같은 컬럼을 채우면 평범한 상태의 행이 아니게 된다.
+    if (!required && /^(date|time)/.test(column.type)) continue
     if (column.fk) {
       const value = parentValue(column, done, user)
       if (value !== undefined) input[column.name] = value
@@ -197,20 +222,28 @@ function allowedValues(checks: Check[], column: string): string[] {
     if (list) for (const match of list.matchAll(/'((?:[^']|'')*)'|(-?\d+(?:\.\d+)?)/g)) values.push(match[1] ?? match[2]!)
     for (const match of check.matchAll(new RegExp(`${name}\\s*=\\s*'((?:[^']|'')*)'`, 'g'))) values.push(match[1]!)
   }
-  return values.map((value) => value.replaceAll("''", "'"))
+  return leastPrivilegedFirst(values.map((value) => value.replaceAll("''", "'")))
+}
+
+/** 테스트 회원이 관리자가 되면 정상적인 관리자 정책이 뚫린 것처럼 보인다. */
+function leastPrivilegedFirst(values: string[]): string[] {
+  const rank = (value: string) => (/admin|owner|super|root|moderator|manager|staff|editor|관리|운영/i.test(value) ? 1 : 0)
+  return [...values].sort((a, b) => rank(a) - rank(b))
 }
 
 /** 타입별 후보값. 실제 값으로 오해하지 않게 가짜임이 분명한 값만 쓴다. */
 function valuesFor(column: Column, n: number): string[] {
-  if (column.enumValues) return column.enumValues
+  if (column.enumValues) return leastPrivilegedFirst(column.enumValues)
   const type = column.type.toLowerCase()
   if (type.endsWith('[]')) return ['{}']
   const day = String((n % 27) + 1).padStart(2, '0')
   if (/^(small|big)?int|^integer/.test(type)) return [n, 0, n + 10, n + 100, n + 1000].map(String)
   if (/^(numeric|decimal|real|double)/.test(type)) return [String(n), '0', `0.${n}`, String(n + 10), String(n + 100)]
   if (type === 'boolean') return ['false', 'true']
-  if (type === 'date') return [`2000-01-${day}`, `2099-01-${day}`]
-  if (type.startsWith('timestamp')) return [`2000-01-${day} 00:00:00+00`, `2099-01-${day} 00:00:00+00`]
+  if (type === 'date' || type.startsWith('timestamp')) {
+    const dates = [`2000-01-${day}`, `2099-01-${day}`]
+    return /expir|until|(^|_)end|due|valid_to/i.test(column.name) ? dates.reverse() : dates
+  }
   if (type.startsWith('time')) return ['09:00:00']
   if (type.startsWith('interval')) return ['1 day']
   if (type === 'json' || type === 'jsonb') return ['{}', '[]']

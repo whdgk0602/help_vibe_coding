@@ -1,5 +1,6 @@
 import { type Catalog, sensitiveLabel, type TableInfo } from './catalog'
 import type { MigrationFailure } from './migrate'
+import { openPolicies, rowCondition } from './policy'
 import type { AttackResult, Finding, Operation, Severity, Status } from './types'
 
 export interface JudgeInput {
@@ -38,11 +39,19 @@ export function judge(input: JudgeInput): Finding[] {
   }
 
   const known = new Set(input.catalog.tables.map((table) => table.name))
-  const lost = new Set(input.failures.flatMap((f) => (typeof f.scope === 'object' ? f.scope.tables : [])))
+  const lost = new Set(input.failures.flatMap((f) => (typeof f.scope === 'object' && 'tables' in f.scope ? f.scope.tables : [])))
   for (const name of lost)
     if (name.startsWith('public.') && !known.has(name))
       findings.push(...RULES.map((rule) => inconclusive(rule, name, unknownReason(name, input)!)))
 
+  for (const failure of input.failures) {
+    if (typeof failure.scope !== 'object' || 'tables' in failure.scope) continue
+    const [ruleId, name, kind] = 'view' in failure.scope
+      ? ['rls/view', failure.scope.view, '뷰'] : ['rls/definer', failure.scope.definer, '함수']
+    const id = `${ruleId}:${name}`
+    if (name.startsWith('public.') && !findings.some((f) => f.id === id))
+      findings.push({ id, ruleId, status: 'inconclusive', title: `${short(name)} ${kind}를 점검하지 못했습니다.`, impact: describeFailure(failure), evidence: [] })
+  }
   for (const view of input.catalog.unsafeViews)
     findings.push(review('rls/view', view, `${short(view)} 뷰가 접근 제한을 우회할 수 있습니다.`,
       '이 뷰는 만든 사람의 권한으로 실행되어, 원본 테이블의 RLS가 올바라도 모든 행이 보일 수 있습니다.',
@@ -60,11 +69,14 @@ export function judge(input: JudgeInput): Finding[] {
 const short = (name: string) => name.replace(/^public\./, '')
 
 function unknownReason(table: string, { failures, seedFailed }: JudgeInput): string | undefined {
-  const failure = failures.find((f) => f.scope === 'all' || (typeof f.scope === 'object' && f.scope.tables.includes(table)))
-  if (failure) return `${failure.file} ${failure.line}번째 줄의 SQL을 실행하지 못했습니다: ${failure.message}`
+  const failure = failures.find((f) => f.scope === 'all' || (typeof f.scope === 'object' && 'tables' in f.scope && f.scope.tables.includes(table)))
+  if (failure) return describeFailure(failure)
   const seedReason = seedFailed.get(table)
   return seedReason && `테스트 데이터를 만들지 못했습니다: ${seedReason}`
 }
+
+const describeFailure = (failure: MigrationFailure) =>
+  `${failure.file} ${failure.line}번째 줄의 SQL을 실행하지 못했습니다: ${failure.message}`
 
 function inconclusive(rule: AccessRule, table: string, reason: string, evidence: AttackResult[] = []): Finding {
   return {
@@ -97,7 +109,7 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
   const operations: readonly Operation[] = RULE_OPERATIONS[rule]
   const attacks = all.filter((a) => operations.includes(a.operation))
   const hostile = attacks.filter((a) => a.actor !== 'userA')
-  const allowed = hostile.filter((a) => a.outcome === 'allowed' && !a.blind)
+  const allowed = hostile.filter((a) => a.outcome === 'allowed' && !a.blind && !a.condition)
   const name = short(table.name)
   const base = { id: `${rule}:${table.name}`, ruleId: rule, evidence: asEvidence(attacks) }
 
@@ -133,6 +145,20 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
     return { ...base, status: 'needs_review', severity: 'low', title: `${name}의 수정·삭제 정책이 소유자를 확인하지 않습니다.`,
       impact: '조건 없는 요청으로는 다른 회원의 데이터가 바뀝니다. Supabase API는 기본 설정에서 이런 요청을 막습니다.',
       fix: { guidance: '수정·삭제 정책에도 소유자 조건을 추가하세요.' } }
+
+  const isPublicRead = rule === 'rls/read' && input.publicTables.has(table.name)
+  const conditional = isPublicRead ? undefined : hostile.find((a) => a.condition)
+  const untested = !isPublicRead && !hostile.every((a) => /^permission denied|권한이 없습니다/.test(a.message ?? '')) &&
+    table.rlsEnabled && table.policies.every((policy) => policy.permissive)
+    ? operations.flatMap((operation) => openPolicies(table, operation).map((policy) => rowCondition(policy, operation))).find(Boolean)
+    : undefined
+  if (allowed.length === 0 && (conditional || untested)) {
+    const verb = RULE_LABEL[rule]
+    return { ...base, status: 'needs_review', severity: conditional && rule !== 'rls/read' ? 'high' : 'low',
+      title: conditional ? `특정 상태의 ${name} 데이터는 다른 사람도 ${verb}할 수 있습니다.` : `${name}의 ${verb} 정책이 소유자를 확인하지 않습니다.`,
+      impact: `${conditional ? '이 조건을 만족하는 행에 접근했습니다' : '이 조건을 만족하는 행으로는 시험하지 못했습니다'}: ${conditional?.condition ?? untested}`,
+      fix: { guidance: '이 조건의 데이터를 다른 사람이 다뤄도 되는지 확인하세요. 아니라면 정책에 소유자 조건을 추가하세요.' } }
+  }
 
   const error = hostile.find((a) => a.outcome === 'error')
   if (allowed.length === 0 && error)

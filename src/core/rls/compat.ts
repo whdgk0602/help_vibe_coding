@@ -5,10 +5,21 @@ const BASE = `
 create role anon nologin noinherit;
 create role authenticated nologin noinherit;
 create role service_role nologin noinherit bypassrls;
+create role authenticator noinherit;
+create role dashboard_user nologin;
+create role supabase_admin nologin;
+create role supabase_auth_admin nologin;
+create role supabase_storage_admin nologin;
+create role supabase_realtime_admin nologin;
 
 create schema auth;
 create schema extensions;
 create schema storage;
+create schema cron;
+create schema net;
+create schema vault;
+create schema realtime;
+create schema graphql_public;
 
 create table auth.users (
   id uuid primary key default gen_random_uuid(),
@@ -16,7 +27,19 @@ create table auth.users (
   phone text,
   raw_user_meta_data jsonb default '{}',
   raw_app_meta_data jsonb default '{}',
-  created_at timestamptz default now()
+  aud text default 'authenticated',
+  role text default 'authenticated',
+  is_anonymous boolean not null default false,
+  is_super_admin boolean,
+  email_confirmed_at timestamptz,
+  phone_confirmed_at timestamptz,
+  confirmed_at timestamptz,
+  invited_at timestamptz,
+  last_sign_in_at timestamptz,
+  banned_until timestamptz,
+  deleted_at timestamptz,
+  created_at timestamptz default now(),
+  updated_at timestamptz default now()
 );
 
 create function auth.jwt() returns jsonb language sql stable as
@@ -25,6 +48,8 @@ create function auth.uid() returns uuid language sql stable as
   $$ select (auth.jwt() ->> 'sub')::uuid $$;
 create function auth.role() returns text language sql stable as
   $$ select auth.jwt() ->> 'role' $$;
+create function auth.email() returns text language sql stable as
+  $$ select auth.jwt() ->> 'email' $$;
 
 create table storage.buckets (id text primary key, name text, public boolean default false);
 create table storage.objects (

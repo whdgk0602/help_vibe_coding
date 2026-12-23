@@ -1,13 +1,14 @@
 import type { PGlite } from '@electric-sql/pglite'
 import { attackTable } from './attack'
 import { type Catalog, readCatalog, type TableInfo } from './catalog'
-import { broadPolicies, buildFix } from './fix'
+import { buildFix } from './fix'
 import { judge, RULE_OPERATIONS } from './judge'
+import { openPolicies, policiesFor } from './policy'
 import { createDb, type MigrationFailure, runMigrations, sortFiles, type SqlFile, tablesOf } from './migrate'
 import { seed } from './seed'
 import { splitSql } from './split'
 import { literal, tableSql } from './sql'
-import type { AttackResult, Finding, GrantMode, Operation } from './types'
+import type { Actor, AttackResult, Finding, GrantMode, Operation } from './types'
 
 export interface ScanOptions {
   grantMode?: GrantMode
@@ -29,6 +30,8 @@ export interface VerifyResult {
   ownerPreserved: boolean
   /** 수정 전에는 됐지만 이제 안 되는 본인 작업 */
   lostAccess: Operation[]
+  /** 수정 전에는 막혔지만 이제 되는 타인의 접근 */
+  newlyExposed: { actor: Actor; operation: Operation }[]
   after: AttackResult[]
   error?: string
 }
@@ -61,7 +64,7 @@ export async function scan(files: SqlFile[], options: ScanOptions = {}): Promise
 /** 새 DB에 원본과 수정 SQL을 적용하고 같은 공격과 본인 작업을 다시 시도한다. */
 export async function verifyFix(files: SqlFile[], table: string, fixSql: string, before: ScanResult): Promise<VerifyResult> {
   const failed = (error: string, after: AttackResult[] = []): VerifyResult =>
-    ({ fixed: false, attacksBlocked: false, ownerPreserved: false, lostAccess: [], after, error })
+    ({ fixed: false, attacksBlocked: false, ownerPreserved: false, lostAccess: [], newlyExposed: [], after, error })
   const db = await createDb(before.grantMode)
   try {
     await runMigrations(db, files)
@@ -81,13 +84,21 @@ export async function verifyFix(files: SqlFile[], table: string, fixSql: string,
     const targets = reproducedOperations(before.findings, table)
     const attacksBlocked = before.attacks
       .filter((a) => a.table === table && a.actor !== 'userA' && a.outcome === 'allowed' && targets.includes(a.operation))
-      .every((attack) => after.filter((a) => same(a, attack)).every((a) => a.outcome === 'blocked'))
+      .every((attack) => after.filter((a) => same(a, attack)).every((a) =>
+        a.outcome === 'blocked' || (a.condition !== undefined && a.operation === 'select')))
     const lostAccess = before.attacks
       .filter((a) => a.table === table && a.actor === 'userA' && a.outcome === 'allowed')
       .filter((own) => after.find((a) => same(a, own))?.outcome !== 'allowed')
       .map((a) => a.operation)
     const ownerPreserved = lostAccess.length === 0
-    return { fixed: attacksBlocked && ownerPreserved, attacksBlocked, ownerPreserved, lostAccess: inOrder(lostAccess), after }
+    const newlyExposed = after
+      .filter((a) => a.actor !== 'userA' && a.outcome === 'allowed')
+      .filter((a) => !before.attacks.some((b) => b.table === table && same(a, b) && b.outcome === 'allowed'))
+      .map(({ actor, operation }) => ({ actor, operation }))
+    return {
+      fixed: attacksBlocked && ownerPreserved && newlyExposed.length === 0,
+      attacksBlocked, ownerPreserved, lostAccess: inOrder(lostAccess), newlyExposed, after,
+    }
   } finally {
     await db.close()
   }
@@ -121,9 +132,10 @@ function attachDetails(findings: Finding[], catalog: Catalog, attacks: AttackRes
 
 function findPolicy<T extends { sql: string }>(statements: T[], table: TableInfo, operations: readonly Operation[]): T | undefined {
   if (!table.rlsEnabled) return undefined
-  const names = operations.length > 0
-    ? operations.flatMap((operation) => broadPolicies(table, operation)).map((policy) => policy.name)
-    : table.policies.map((policy) => policy.name)
+  const open = operations.flatMap((operation) => openPolicies(table, operation))
+  const policies = open.length > 0 ? open
+    : operations.length > 0 ? operations.flatMap((operation) => policiesFor(table, operation)) : table.policies
+  const names = policies.map((policy) => policy.name)
   return statements.findLast(({ sql }) => /^create\s+policy\b/i.test(sql) && names.some((name) => {
     const written = /^create\s+policy\s+(?:"((?:[^"]|"")+)"|(\S+))/i.exec(sql)
     return written?.[1]?.replaceAll('""', '"') === name || written?.[2]?.toLowerCase() === name
