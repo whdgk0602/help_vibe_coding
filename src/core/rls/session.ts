@@ -2,7 +2,7 @@ import type { PGlite } from '@electric-sql/pglite'
 import { type Actor, USER_A, USER_B } from './types'
 
 export type RunResult =
-  | { ok: true; rows: Record<string, unknown>[]; affected: number }
+  | { ok: true; rows: Record<string, unknown>[]; affected: number; checked?: Record<string, unknown> }
   | { ok: false; code: string; message: string }
 
 const IDENTITY: Record<Actor, { role: 'anon' | 'authenticated'; sub?: string }> = {
@@ -11,8 +11,13 @@ const IDENTITY: Record<Actor, { role: 'anon' | 'authenticated'; sub?: string }> 
   userB: { role: 'authenticated', sub: USER_B },
 }
 
-/** 행위자의 역할과 JWT로 쿼리 하나를 실행하고 항상 롤백한다. adminSetup은 역할 전환 전에 실행된다. */
-export async function runAs(db: PGlite, actor: Actor, sql: string, adminSetup?: string): Promise<RunResult> {
+/**
+ * 행위자의 역할과 JWT로 쿼리 하나를 실행하고 항상 롤백한다.
+ * adminSetup은 역할 전환 전에, adminCheck는 롤백 직전에 관리자 권한으로 실행된다.
+ */
+export async function runAs(
+  db: PGlite, actor: Actor, sql: string, adminSetup?: string, adminCheck?: string,
+): Promise<RunResult> {
   const identity = IDENTITY[actor]
   await db.exec('begin')
   try {
@@ -26,7 +31,10 @@ export async function runAs(db: PGlite, actor: Actor, sql: string, adminSetup?: 
     await db.query(`select set_config('request.jwt.claims', $1, true)`, [JSON.stringify(identity)])
     await db.exec(`set local role ${identity.role}`)
     const result = await db.query<Record<string, unknown>>(sql)
-    return { ok: true, rows: result.rows, affected: result.affectedRows ?? 0 }
+    const success = { ok: true as const, rows: result.rows, affected: result.affectedRows ?? 0 }
+    if (!adminCheck) return success
+    await db.exec('reset role')
+    return { ...success, checked: (await db.query<Record<string, unknown>>(adminCheck)).rows[0] }
   } catch (error) {
     return { ok: false, ...describe(error) }
   } finally {

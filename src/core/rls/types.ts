@@ -12,6 +12,13 @@ export interface AttackResult {
   table: string
   outcome: 'allowed' | 'blocked' | 'error'
   affectedRows: number
+  /** SELECT로 읽힌 행의 서로 다른 소유자 수 */
+  owners?: number
+  /** SELECT로 읽을 수 있는 컬럼 */
+  columns?: string[]
+  /** WHERE 없는 요청에서만 성공함. Supabase API는 기본 설정에서 이런 요청을 막는다. */
+  blind?: boolean
+  code?: string
   message?: string
 }
 
