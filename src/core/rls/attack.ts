@@ -101,6 +101,7 @@ async function select(context: Context): Promise<AttackResult[]> {
   return [{
     ...result(context, 'select', run, readA ? run.rows.length : 0),
     columns,
+    rows: run.rows.slice(0, 5) as Row[],
     ...(owner && columns.includes(owner) ? { owners: new Set(run.rows.map((row) => row[owner])).size } : {}),
   }]
 }

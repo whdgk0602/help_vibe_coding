@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest'
 import { attackTable } from '../../src/core/rls/attack'
 import { readCatalog } from '../../src/core/rls/catalog'
 import { seed } from '../../src/core/rls/seed'
-import type { Actor, AttackResult, Operation } from '../../src/core/rls/types'
+import { type Actor, type AttackResult, type Operation, USER_A, USER_B } from '../../src/core/rls/types'
 import { sharedDb } from '../helpers/db'
 
 const shared = sharedDb()
@@ -110,4 +110,14 @@ test('기본 키가 없고 이름이 특이해도 동작하며, 데이터를 바
   expect(outcomes(get, 'userB')).toEqual(Array(4).fill('allowed'))
   const rows = await shared.db.query('select "group" from "Order" order by 1')
   expect(rows.rows).toEqual([{ group: 'test-1' }, { group: 'test-2' }])
+})
+
+test('SELECT 결과에 실제로 반환된 행을 최대 5개 담는다', async () => {
+  const locked = await attack(profiles + own('profiles', 'id'), 'public.profiles')
+  expect(locked('userA', 'select')?.rows).toEqual([{ id: USER_A, phone: '010-0000-0001' }])
+  expect(locked('userB', 'select')).toMatchObject({ outcome: 'blocked', rows: [{ id: USER_B, phone: '010-0000-0002' }] })
+  expect(locked('anon', 'select')?.rows).toEqual([])
+  const open = await attack('create table t(id int primary key); insert into t select generate_series(100, 107);', 'public.t')
+  expect(open('anon', 'select')).toMatchObject({ affectedRows: 10 })
+  expect(open('anon', 'select')?.rows).toHaveLength(5)
 })
