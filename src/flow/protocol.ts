@@ -1,7 +1,10 @@
+import type { Analysis } from '../core/analyze'
+import type { AnalyzeErrorKind } from '../core/errors'
 import type { SqlFile } from '../core/rls/migrate'
 import type { ScanResult, VerifyResult } from '../core/rls/scan'
 
-export type Step = 'db' | 'migrate' | 'seed' | 'attack'
+/** read, code는 올린 ZIP에서만 거친다. */
+export type Step = 'read' | 'code' | 'db' | 'migrate' | 'seed' | 'attack'
 
 export type EngineRequest =
   | { id: number; type: 'warm' }
@@ -13,6 +16,12 @@ export type EngineResponse =
   | { id: number; type: 'done'; result: ScanResult | VerifyResult | null }
   /** load: 분석 도구(WASM)를 불러오지 못함 */
   | { id: number; type: 'failed'; message: string; load?: boolean }
+
+export type CodeResponse =
+  | { type: 'progress'; step: 'read' | 'code' }
+  | { type: 'done'; analysis: Analysis }
+  | { type: 'rejected'; kind: AnalyzeErrorKind }
+  | { type: 'failed'; message: string }
 
 export type EngineErrorKind = 'timeout' | 'cancelled' | 'load' | 'failed'
 

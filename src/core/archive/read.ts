@@ -1,4 +1,6 @@
 import { Inflate } from 'fflate'
+import { AnalyzeError } from '../errors'
+import { LIMITS } from './limits'
 
 export interface SourceFile {
   /** '/'로 구분한 경로 */
@@ -6,17 +8,7 @@ export interface SourceFile {
   content: string
 }
 
-export type ArchiveErrorKind = 'not-zip' | 'too-large' | 'too-many' | 'unsafe-path' | 'encrypted'
-
-export class ArchiveError extends Error {
-  constructor(readonly kind: ArchiveErrorKind) {
-    super(kind)
-  }
-}
-
-const MB = 1024 ** 2
-/** file은 코드 한 개의 한도. SQL은 하나라도 빠지면 판정이 틀리므로 전체 한도만 적용한다. */
-export const LIMITS = { compressed: 20 * MB, unpacked: 100 * MB, files: 5000, file: 2 * MB }
+export { LIMITS }
 
 const READ = /(?:\.(?:[cm]?[jt]s|[jt]sx|sql|json)|(?:^|\/)\.env[^/]*)$/i
 const NEVER = /(?:^|\/)(?:node_modules|\.next|\.git|__MACOSX)\/|(?:^|\/)\._[^/]*$/
@@ -36,10 +28,10 @@ interface Entry {
 
 /** ZIP에서 점검에 쓰는 글자 파일만 읽는다. skipped는 읽어야 했지만 읽지 못한 파일 */
 export function readArchive(data: Uint8Array, limits = LIMITS): { files: SourceFile[]; skipped: string[] } {
-  if (data.length > limits.compressed) throw new ArchiveError('too-large')
+  if (data.length > limits.compressed) throw new AnalyzeError('too-large')
   const entries = listEntries(data, limits.files)
-  if (entries.some(({ path }) => isUnsafe(path))) throw new ArchiveError('unsafe-path')
-  if (entries.some(({ flags }) => flags & 1)) throw new ArchiveError('encrypted')
+  if (entries.some(({ path }) => isUnsafe(path))) throw new AnalyzeError('unsafe-path')
+  if (entries.some(({ flags }) => flags & 1)) throw new AnalyzeError('encrypted')
 
   const files: SourceFile[] = []
   const skipped: string[] = []
@@ -49,7 +41,7 @@ export function readArchive(data: Uint8Array, limits = LIMITS): { files: SourceF
     const isSql = /\.sql$/i.test(entry.path)
     const bytes = unpack(data, entry, isSql ? Infinity : limits.file, (size) => {
       unpacked += size
-      if (unpacked > limits.unpacked) throw new ArchiveError('too-large')
+      if (unpacked > limits.unpacked) throw new AnalyzeError('too-large')
     })
     const content = bytes && decode(bytes, isSql)
     if (content === undefined) skipped.push(entry.path)
@@ -75,16 +67,16 @@ function listEntries(data: Uint8Array, maxFiles: number): Entry[] {
   const view = new DataView(data.buffer, data.byteOffset, data.length)
   let end = data.length - 22
   while (end >= 0 && end >= data.length - 22 - 0xffff && view.getUint32(end, true) !== 0x06054b50) end--
-  if (end < 0 || end < data.length - 22 - 0xffff) throw new ArchiveError('not-zip')
+  if (end < 0 || end < data.length - 22 - 0xffff) throw new AnalyzeError('not-zip')
 
   const total = view.getUint16(end + 10, true)
-  if (total > maxFiles) throw new ArchiveError('too-many')
+  if (total > maxFiles) throw new AnalyzeError('too-many')
   const entries: Entry[] = []
   let at = view.getUint32(end + 16, true)
   for (let i = 0; i < total; i++) {
-    if (at + 46 > end || view.getUint32(at, true) !== 0x02014b50) throw new ArchiveError('not-zip')
+    if (at + 46 > end || view.getUint32(at, true) !== 0x02014b50) throw new AnalyzeError('not-zip')
     const nameEnd = at + 46 + view.getUint16(at + 28, true)
-    if (nameEnd > end) throw new ArchiveError('not-zip')
+    if (nameEnd > end) throw new AnalyzeError('not-zip')
     const path = new TextDecoder().decode(data.subarray(at + 46, nameEnd)).replaceAll('\\', '/')
     if (!path.endsWith('/') || isUnsafe(path))
       entries.push({
@@ -100,10 +92,10 @@ function listEntries(data: Uint8Array, maxFiles: number): Entry[] {
 function unpack(data: Uint8Array, entry: Entry, max: number, onSize: (size: number) => void): Uint8Array | undefined {
   const view = new DataView(data.buffer, data.byteOffset, data.length)
   const { offset } = entry
-  if (offset + 30 > data.length || view.getUint32(offset, true) !== 0x04034b50) throw new ArchiveError('not-zip')
+  if (offset + 30 > data.length || view.getUint32(offset, true) !== 0x04034b50) throw new AnalyzeError('not-zip')
   const start = offset + 30 + view.getUint16(offset + 26, true) + view.getUint16(offset + 28, true)
   const input = data.subarray(start, start + entry.compressed)
-  if (input.length !== entry.compressed || (entry.method !== 0 && entry.method !== 8)) throw new ArchiveError('not-zip')
+  if (input.length !== entry.compressed || (entry.method !== 0 && entry.method !== 8)) throw new AnalyzeError('not-zip')
 
   const chunks: Uint8Array[] = []
   let size = 0
@@ -118,11 +110,11 @@ function unpack(data: Uint8Array, entry: Entry, max: number, onSize: (size: numb
     try {
       for (let i = 0; i < input.length && size <= max; i += CHUNK) inflate.push(input.subarray(i, i + CHUNK), i + CHUNK >= input.length)
     } catch (error) {
-      throw error instanceof ArchiveError ? error : new ArchiveError('not-zip')
+      throw error instanceof AnalyzeError ? error : new AnalyzeError('not-zip')
     }
   }
   if (size > max) return undefined
-  if (size !== entry.size) throw new ArchiveError('not-zip')
+  if (size !== entry.size) throw new AnalyzeError('not-zip')
   const bytes = new Uint8Array(size)
   let at = 0
   for (const chunk of chunks) {

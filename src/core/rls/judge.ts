@@ -62,7 +62,12 @@ export function judge(input: JudgeInput): Finding[] {
       '이 함수는 만든 사람의 권한으로 실행되며 외부에서 호출할 수 있습니다.',
       '함수 안에서 auth.uid()로 호출한 사람을 확인하는지 살펴보세요. 외부 호출이 필요 없으면 execute 권한을 회수하세요.'))
 
-  return findings.sort((a, b) =>
+  return sortFindings(findings)
+}
+
+/** 심한 것부터 */
+export function sortFindings(findings: Finding[]): Finding[] {
+  return findings.toSorted((a, b) =>
     STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) ||
     SEVERITY_ORDER.indexOf(a.severity ?? 'low') - SEVERITY_ORDER.indexOf(b.severity ?? 'low'))
 }

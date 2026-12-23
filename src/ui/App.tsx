@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { marketExample } from '../examples/market'
+import { analyzeZip } from '../flow/code-client'
 import { EngineClient } from '../flow/engine-client'
 import { EngineError } from '../flow/protocol'
-import { errorMessage, type Project, reducer, type ResultState } from '../flow/state'
+import { errorMessage, findingsOf, type Project, reducer, type ResultState, unscanned } from '../flow/state'
 import styles from './App.module.css'
 import { DetailScreen } from './DetailScreen'
 import { ProgressScreen } from './ProgressScreen'
@@ -12,6 +13,7 @@ import { ResultScreen } from './ResultScreen'
 import { StartScreen } from './StartScreen'
 
 const createWorker = () => new Worker(new URL('../workers/db.worker.ts', import.meta.url), { type: 'module' })
+const createCodeWorker = () => new Worker(new URL('../workers/code.worker.ts', import.meta.url), { type: 'module' })
 const isCancelled = (error: unknown) => error instanceof EngineError && error.kind === 'cancelled'
 const selectedFromUrl = () => decodeURIComponent(location.hash.slice(1))
 
@@ -24,6 +26,7 @@ export function App() {
   /** 테이블별로 사용자가 고친 수정 SQL */
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const engine = useRef<EngineClient | null>(null)
+  const reading = useRef<{ cancel: () => void } | null>(null)
   const main = useRef<HTMLElement>(null)
 
   useEffect(() => {
@@ -31,7 +34,21 @@ export function App() {
     engine.current = client
     // 읽는 동안 DB를 준비해 둔다. 실패하면 버튼을 눌렀을 때 다시 시도하고 알린다.
     client.warm().catch(() => {})
-    return () => client.dispose()
+    return () => {
+      reading.current?.cancel()
+      client.dispose()
+    }
+  }, [])
+
+  // 다른 화면에 파일을 놓아도 브라우저가 그 파일을 열면서 결과를 버리지 않게 한다.
+  useEffect(() => {
+    const prevent = (event: DragEvent) => event.preventDefault()
+    window.addEventListener('dragover', prevent)
+    window.addEventListener('drop', prevent)
+    return () => {
+      window.removeEventListener('dragover', prevent)
+      window.removeEventListener('drop', prevent)
+    }
   }, [])
 
   // 상세 화면은 주소의 #뒤와 맞춘다. 결과는 메모리에만 있으므로 새로 열면 시작 화면이다.
@@ -45,7 +62,7 @@ export function App() {
     return () => window.removeEventListener('hashchange', sync)
   }, [])
 
-  const finding = state.screen === 'result' ? state.scan.findings.find((f) => f.id === state.selected) : undefined
+  const finding = state.screen === 'result' ? findingsOf(state).find((f) => f.id === state.selected) : undefined
   const view = finding ? `detail:${finding.id}` : state.screen
   const previousView = useRef(view)
   useEffect(() => {
@@ -57,7 +74,7 @@ export function App() {
 
   const run = useCallback(async (project: Project, publicTables: string[]) => {
     try {
-      const scan = await engine.current!.scan(project.files, publicTables, (step) => dispatch({ type: 'progressed', step }))
+      const scan = await engine.current!.scan(project.files, publicTables, (step, done, total) => dispatch({ type: 'progressed', step, done, total }))
       dispatch({ type: 'scanned', scan })
     } catch (error) {
       if (!isCancelled(error)) dispatch({ type: 'failed', message: errorMessage(error) })
@@ -69,6 +86,23 @@ export function App() {
     setDrafts({})
     dispatch({ type: 'started', project: marketExample })
     void run(marketExample, [])
+  }
+
+  const upload = async (file: File) => {
+    clearHash()
+    setDrafts({})
+    dispatch({ type: 'reading' })
+    const task = analyzeZip(file, createCodeWorker, (step) => dispatch({ type: 'progressed', step }))
+    reading.current = task
+    try {
+      const { name, migrations, findings, notes } = await task.result
+      const project: Project = { name, files: migrations, uploaded: true, codeFindings: findings, notes }
+      dispatch({ type: 'started', project })
+      if (migrations.length > 0) void run(project, [])
+      else dispatch({ type: 'scanned', scan: unscanned('rls/none') })
+    } catch (error) {
+      if (!isCancelled(error)) dispatch({ type: 'failed', message: errorMessage(error) })
+    }
   }
 
   const togglePublic = (current: ResultState, table: string) => {
@@ -100,9 +134,10 @@ export function App() {
     <div className={styles.page}>
       <header className={styles.brand}>뚫어봄</header>
       <main ref={main}>
-        {state.screen === 'start' && <StartScreen error={state.error} onStart={start} />}
+        {state.screen === 'start' && <StartScreen error={state.error} canRetry={!state.fromUpload} onStart={start} onUpload={(file) => void upload(file)} />}
         {state.screen === 'progress' && (
-          <ProgressScreen project={state.project} step={state.step} onCancel={() => {
+          <ProgressScreen {...state} onCancel={() => {
+            reading.current?.cancel()
             engine.current!.cancel()
             dispatch({ type: 'cancelled' })
           }} />

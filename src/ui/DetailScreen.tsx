@@ -85,7 +85,7 @@ export function DetailScreen({ finding, state, drafts, onEdit, onVerify, onToggl
 
       {code?.kind === 'code' && (
         <section className={styles.section} aria-labelledby="cause-title">
-          <h2 id="cause-title">원인이 된 SQL</h2>
+          <h2 id="cause-title">{finding.ruleId.startsWith('rls/') ? '원인이 된 SQL' : '근거가 된 코드'}</h2>
           {finding.location && <p className={styles.quiet}>{finding.location.file} {finding.location.line}번째 줄</p>}
           <pre className={styles.code}>{code.excerpt}</pre>
         </section>

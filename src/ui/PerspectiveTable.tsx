@@ -38,6 +38,9 @@ interface Props {
   animate?: boolean
 }
 
+/** 임베딩처럼 긴 값은 앞부분만 보여준다. */
+const shorten = (value: string | null | undefined) => (value == null ? '없음' : value.length > 80 ? `${value.slice(0, 80)}…` : value)
+
 /** 같은 표를 다른 사람의 눈으로 보여준다. 읽히지 않은 행은 가린다. */
 export function PerspectiveTable({ caption, columns, rows, viewer, visible, mayBePublic, animate }: Props) {
   return (
@@ -57,7 +60,7 @@ export function PerspectiveTable({ caption, columns, rows, viewer, visible, mayB
               <tr key={row.key} className={!seen ? styles.hidden : own ? styles.own : mayBePublic ? undefined : styles.exposed}>
                 <th scope="row">{row.who}</th>
                 {columns.map((column) => (
-                  <td key={column}>{values && column in values ? values[column] ?? '없음' : <span className={styles.cell} aria-hidden="true">&nbsp;<span className={styles.cover} /></span>}</td>
+                  <td key={column}>{values && column in values ? shorten(values[column]) : <span className={styles.cell} aria-hidden="true">&nbsp;<span className={styles.cover} /></span>}</td>
                 ))}
                 <td>{note}</td>
               </tr>

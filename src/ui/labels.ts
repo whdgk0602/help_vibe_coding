@@ -8,6 +8,7 @@ export const STATUS_LABEL: Record<Status, string> = {
 export const SEVERITY_LABEL: Record<Severity, string> = { high: '심각도 높음', medium: '심각도 중간', low: '심각도 낮음' }
 export const ACTOR_LABEL: Record<Actor, string> = { anon: '비회원', userB: '다른 회원', userA: '본인' }
 export const OPERATION_LABEL: Record<Operation, string> = { select: '읽기', insert: '추가', update: '수정', delete: '삭제' }
+export const CODE_STEPS: [Step, string][] = [['read', '파일 읽기'], ['code', '코드 분석']]
 export const STEPS: [Step, string][] = [['db', 'DB 준비'], ['migrate', 'SQL 실행'], ['seed', '테스트 회원 만들기'], ['attack', '공격 재현']]
 export const DISCLAIMER = '이 결과는 모든 취약점을 찾거나 안전을 보장하지 않습니다.'
 
