@@ -95,8 +95,8 @@ const NAME = String.raw`${PART}(?:\s*\.\s*${PART})?`
 const pattern = (text: string) => new RegExp(text.replaceAll('NAME', `(${NAME})`).replaceAll(' ', String.raw`\s+`), 'iu')
 
 const IGNORED = [
-  '^(create|drop|alter) extension\\b', '^comment on\\b', '^(create|alter|drop) publication\\b', '^set\\b', '^notify\\b',
-  '^(insert|update|delete|copy|truncate)\\b', '^select (cron|net|pgmq|vault|realtime)\\s*\\.',
+  '^(create|drop|alter) (extension|foreign data wrapper|server|user mapping)\\b', '^comment on\\b', '^(create|alter|drop) publication\\b', '^set\\b', '^notify\\b',
+  '^(insert|update|delete|copy|truncate)\\b', '^with\\b[\\s\\S]*\\b(insert into|update|delete from) ', '^(select|perform) (cron|net|pgmq|vault|realtime)\\s*\\.',
   '^(create|alter|drop) policy (if exists )?NAME on storage\\s*\\.',
   // 아래 구문이 실패하면 이를 쓰는 테이블과 정책도 스스로 실패해 따로 기록된다.
   '^(create|alter|drop) (type|domain|schema|sequence|role|collation|cast|aggregate|event)\\b',
@@ -107,6 +107,7 @@ const IGNORED = [
 
 const TABLE = [
   '^create (?:unlogged )?table (?:if not exists )?NAME',
+  '^(?:create|alter|drop) foreign table (?:if (?:not )?exists )?NAME',
   '^(?:alter|drop) table (?:if exists )?(?:only )?NAME',
   `^(?:create|alter|drop) policy (?:if exists )?${PART} on NAME`,
   `^(?:create|drop) (?:or replace )?(?:constraint )?trigger (?:if exists )?${PART}\\b[\\s\\S]*? on NAME`,
@@ -132,6 +133,7 @@ export function tablesOf(sql: string): string[] {
 
 function scopeOf(sql: string): FailureScope {
   const text = stripComments(sql)
+  if (/^do\b/i.test(text)) return scopeOfBlock(text)
   const view = VIEW.exec(text)
   if (view) return { view: normalizeName(view[1]!) }
   const definer = /\bsecurity\s+definer\b/i.test(text) && !/\breturns\s+(event_)?trigger\b/i.test(text) && FUNCTION.exec(text)
@@ -139,6 +141,47 @@ function scopeOf(sql: string): FailureScope {
   if (IGNORED.some((regex) => regex.test(text))) return 'ignored'
   const tables = tablesOf(sql)
   return tables.length > 0 ? { tables } : 'all'
+}
+
+/**
+ * DO 블록 안의 문장들이 다루는 범위를 합친다. 실패하면 블록 전체가 취소되므로 모두 영향을 받는다.
+ * 문자열을 조립해 실행하거나 모르는 함수를 부르면 무엇이 바뀔지 알 수 없어 전체로 본다.
+ */
+function scopeOfBlock(block: string): FailureScope {
+  const body = /\$(\w*)\$([\s\S]*)\$\1\$/.exec(block)?.[2]
+  if (body === undefined) return 'all'
+  const code = stripComments(body)
+    .replace(/\bexecute\s+'((?:[^']|'')*)'\s*;/gi, (_, sql: string) => `; ${stripComments(sql.replaceAll("''", "'"))};`)
+    .replace(/'[^']*'/g, "''")
+  if (/\bexecute\b(?!\s+(?:on|function|procedure)\b)/i.test(code)) return 'all'
+
+  const scopes = splitSteps(code)
+    .filter((step) => /^(create|alter|drop|grant|revoke|insert|update|delete|truncate|with|perform|select)\b/i.test(step))
+    .map((step) => (/^select\b/i.test(step) && readsOnly(step) ? 'ignored' : scopeOf(step)))
+  if (scopes.length === 0) return 'all'
+  const tables = new Set<string>()
+  for (const scope of scopes) {
+    if (scope === 'ignored') continue
+    if (scope === 'all' || !('tables' in scope)) return 'all'
+    for (const table of scope.tables) tables.add(table)
+  }
+  return tables.size > 0 ? { tables: [...tables] } : 'ignored'
+}
+
+/** 모르는 함수를 부르지 않는 SELECT */
+function readsOnly(select: string): boolean {
+  const known = /^(select|from|where|and|or|not|in|any|all|exists|on|as|values|case|when|then|else|count|max|min|sum|coalesce|array_agg|string_agg|to_regclass|now)$/i
+  return [...select.matchAll(/([\p{L}_][\p{L}\p{N}_$.]*|")\s*\(/gu)].every(([, name]) => known.test(name!))
+}
+
+/** 큰따옴표 이름 안의 글자에 속지 않게 문장이 시작될 수 있는 곳에서 나눈다. */
+function splitSteps(code: string): string[] {
+  const steps = ['']
+  for (const [token] of code.matchAll(/"[^"]*"|;|[\p{L}_][\p{L}\p{N}_$]*|[\s\S]/gu)) {
+    if (/^(;|begin|then|else|loop)$/i.test(token)) steps.push('')
+    else steps[steps.length - 1] += token
+  }
+  return steps.map((step) => step.trim())
 }
 
 function normalizeName(raw: string): string {

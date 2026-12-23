@@ -1,5 +1,5 @@
 import type { PGlite } from '@electric-sql/pglite'
-import { attackTable } from './attack'
+import { attackAll } from './attack'
 import { type Catalog, readCatalog, type TableInfo } from './catalog'
 import { buildFix } from './fix'
 import { judge, RULE_OPERATIONS } from './judge'
@@ -47,11 +47,7 @@ export async function scan(files: SqlFile[], options: ScanOptions = {}): Promise
     onProgress?.('seed')
     const seeded = await seed(db, catalog)
     onProgress?.('attack')
-    const attacks: AttackResult[] = []
-    for (const table of catalog.tables) {
-      const rows = seeded.tables.get(table.name)
-      if (rows) attacks.push(...(await attackTable(db, table, rows)))
-    }
+    const attacks = await attackAll(db, catalog, seeded)
     const findings = judge({ catalog, attacks, seedFailed: seeded.failed, failures, publicTables })
     attachDetails(findings, catalog, attacks, files)
     if (grantMode === 'legacy') await noteAssumedGrants(findings, files)
@@ -74,12 +70,10 @@ export async function verifyFix(files: SqlFile[], table: string, fixSql: string,
       return failed(`수정 SQL을 실행하지 못했습니다: ${(error as Error).message}`)
     }
     const catalog = await readCatalog(db)
-    const info = catalog.tables.find((t) => t.name === table)
     const seeded = await seed(db, catalog)
-    const rows = seeded.tables.get(table)
-    if (!info || !rows) return failed(seeded.failed.get(table) ?? '수정 후 테이블을 찾지 못했습니다')
+    if (!seeded.tables.has(table)) return failed(seeded.failed.get(table) ?? '수정 후 테이블을 찾지 못했습니다')
 
-    const after = await attackTable(db, info, rows)
+    const after = await attackAll(db, catalog, seeded, table)
     const same = (a: AttackResult, b: AttackResult) => a.actor === b.actor && a.operation === b.operation
     const targets = reproducedOperations(before.findings, table)
     const attacksBlocked = before.attacks

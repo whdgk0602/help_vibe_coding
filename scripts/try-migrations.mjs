@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const LIMIT_MS = 60_000
+const LIMIT_MS = 180_000
 const [folder, flag] = process.argv.slice(2)
 
 if (flag === '--one') {

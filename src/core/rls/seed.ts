@@ -31,7 +31,7 @@ export async function seed(db: PGlite, catalog: Catalog): Promise<SeedResult> {
       const rowA = await prepareRow(db, table, result, USER_A)
       const rowB = await prepareRow(db, table, result, USER_B)
       result.tables.set(table.name, { rowA, rowB, insertAsA: {} })
-      const probe = await insertRow(db, table, result, USER_A, 3, removeOwnerRow(table, ownerValue(table, result, USER_A)))
+      const probe = await insertRow(db, table, result, USER_A, 3, removeRival(table, ownerValue(table, result, USER_A), rowA))
       result.tables.set(table.name, { rowA, rowB, insertAsA: probe.input })
     } catch (error) {
       result.tables.delete(table.name)
@@ -57,15 +57,45 @@ async function refreshRows(db: PGlite, catalog: Catalog, result: SeedResult) {
 }
 
 /**
- * 1인 1행 테이블이면 이 소유자의 기존 행을 지우는 SQL. 지우지 않으면 정책이 열려 있어도 중복 키 오류가 난다.
+ * 새 행과 키가 겹칠 기존 행을 지우는 SQL. 지우지 않으면 정책이 열려 있어도 중복 키 오류가 난다.
+ * 소유자가 있으면 1인 1행 테이블에서 그 소유자의 행을, 없으면(연결·설정 테이블) 주어진 행을 지운다.
  * 관리자 권한으로, 롤백할 트랜잭션 안에서만 실행한다.
  */
-export function removeOwnerRow(table: TableInfo, ownerValue: string | null | undefined): string | undefined {
+export function removeRival(table: TableInfo, ownerValue: string | null | undefined, row: Row): string | undefined {
   const owner = table.owner?.column
-  if (!owner || ownerValue == null || ![table.primaryKey, ...table.uniques].some((key) => key.includes(owner))) return undefined
-  return `set local session_replication_role = replica;
-    delete from ${tableSql(table.name)} where ${ident(owner)} = ${literal(ownerValue)};
-    set local session_replication_role = origin;`
+  if (!owner) {
+    const keys = [table.primaryKey, ...table.uniques].filter((key) => key.length > 0 && key.every((name) => row[name] != null))
+    if (keys.length === 0) return undefined
+    return withoutTriggers(`delete from ${tableSql(table.name)} where ${keys.map((key) =>
+      `(${key.map((name) => `${ident(name)} = ${literal(row[name]!)}`).join(' and ')})`).join(' or ')};`)
+  }
+  if ( ownerValue == null || ![table.primaryKey, ...table.uniques].some((key) => key.includes(owner))) return undefined
+  return withoutTriggers(`delete from ${tableSql(table.name)} where ${ident(owner)} = ${literal(ownerValue)};`)
+}
+
+const withoutTriggers = (sql: string) =>
+  `set local session_replication_role = replica; ${sql} set local session_replication_role = origin;`
+
+/** admin_users, staff처럼 명단에 있는 것만으로 권한이 생기는 테이블 */
+export function grantsPrivilege(table: TableInfo): boolean {
+  const name = table.name.replace(/^public\./, '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+  return table.owner !== null &&
+    /(^|_)(admin|administrator|superuser|staff|moderator|manager|operator)(s|_users?|_members?|_accounts?|_profiles?)?$/.test(name)
+}
+
+/** 회원을 권한 명단에서 뺀다. 그대로 두면 정상적인 관리자 정책이 뚫린 것처럼 보인다. */
+export async function revokePrivilege(db: PGlite, catalog: Catalog, seeded: SeedResult, user: string) {
+  for (const table of catalog.tables.filter(grantsPrivilege)) {
+    const value = ownerValue(table, seeded, user)
+    if (value != null)
+      await db.exec(`begin; ${withoutTriggers(`delete from ${tableSql(table.name)} where ${ident(table.owner!.column)} = ${literal(value)};`)} commit;`)
+  }
+}
+
+class SeedError extends Error {
+  constructor(message: string, readonly code?: string) {
+    super(message)
+  }
 }
 
 async function createUsers(db: PGlite) {
@@ -126,7 +156,15 @@ async function prepareRow(db: PGlite, table: TableInfo, done: SeedResult, user: 
       `select ${textColumns(table)} from ${tableSql(table.name)} where ${ident(table.owner.column)}::text = ${literal(owner)} limit 1`)
     if (existing.rows[0]) return existing.rows[0]
   }
-  return (await insertRow(db, table, done, user, user === USER_A ? 1 : 2)).row
+  try {
+    return (await insertRow(db, table, done, user, user === USER_A ? 1 : 2)).row
+  } catch (error) {
+    // 설정처럼 한 줄만 들어가는 테이블은 주인이 없으므로 이미 있는 행을 함께 쓴다.
+    if (table.owner || (error as SeedError).code !== '23505') throw error
+    const existing = await db.query<Row>(`select ${textColumns(table)} from ${tableSql(table.name)} limit 1`)
+    if (!existing.rows[0]) throw error
+    return existing.rows[0]
+  }
 }
 
 const textColumns = (table: TableInfo) =>
@@ -137,7 +175,7 @@ async function insertRow(
   db: PGlite, table: TableInfo, done: SeedResult, user: string, n: number, ...probe: [setup?: string]
 ): Promise<{ row: Row; input: Row }> {
   const isProbe = probe.length > 0
-  let lastError = ''
+  let lastError = new SeedError('')
   for (const onlyRequired of [false, true]) {
     const variants = new Map<string, number>()
     let serial = n
@@ -157,7 +195,7 @@ async function insertRow(
       } catch (error) {
         await db.exec('rollback')
         const e = error as { code?: string; message: string; constraint?: string }
-        lastError = e.message
+        lastError = new SeedError(e.message, e.code)
         if (e.code === '23505') serial += 10
         else if (e.code === '23514') {
           const check = table.checks.find(({ name }) => name === e.constraint)?.definition ?? ''
@@ -167,7 +205,7 @@ async function insertRow(
       }
     }
   }
-  throw new Error(lastError)
+  throw lastError
 }
 
 const sqlValue = (value: string | null) => (value === null ? 'null' : literal(value))
@@ -199,11 +237,22 @@ function buildInput(
       else if (required) throw new Error(`참조하는 테이블 ${column.fk.table}에 테스트 데이터를 만들지 못했습니다`)
       continue
     }
-    const candidates = [...allowedValues(table.checks, column.name), ...valuesFor(column, n)]
+    // jsonb_typeof(x) = 'array'의 'array'처럼 JSON이 아닌 비교 값은 넣을 값이 아니다.
+    const allowed = allowedValues(table.checks, column.name).filter((value) => !/^jsonb?$/.test(column.type) || isJson(value))
+    const candidates = [...allowed, ...valuesFor(column, n)]
     if (candidates.length > 0) input[column.name] = candidates[(variants.get(column.name) ?? 0) % candidates.length]!
     else if (required) throw new Error(`${column.name} 컬럼의 타입(${column.type})을 지원하지 않습니다`)
   }
   return input
+}
+
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function parentValue(column: Column, done: SeedResult, user: string): string | null | undefined {

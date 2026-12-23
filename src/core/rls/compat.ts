@@ -20,6 +20,7 @@ create schema net;
 create schema vault;
 create schema realtime;
 create schema graphql_public;
+create schema supabase_migrations;
 
 create table auth.users (
   id uuid primary key default gen_random_uuid(),
@@ -41,6 +42,29 @@ create table auth.users (
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );
+
+create table auth.mfa_factors (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users on delete cascade,
+  friendly_name text,
+  factor_type text not null,
+  status text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table cron.job (
+  jobid bigserial primary key,
+  schedule text not null,
+  command text not null,
+  nodename text,
+  nodeport int,
+  database text,
+  username text,
+  active boolean not null default true,
+  jobname text
+);
+create table supabase_migrations.schema_migrations (version text primary key, statements text[], name text);
 
 create function auth.jwt() returns jsonb language sql stable as
   $$ select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;
@@ -64,6 +88,7 @@ create function storage.foldername(name text) returns text[] language sql immuta
 create publication supabase_realtime;
 
 grant usage on schema public, auth, extensions to anon, authenticated, service_role;
+grant select on auth.mfa_factors to authenticated;
 `
 
 const LEGACY_GRANTS = `

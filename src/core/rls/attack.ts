@@ -1,14 +1,33 @@
 import type { PGlite } from '@electric-sql/pglite'
-import type { TableInfo } from './catalog'
+import type { Catalog, TableInfo } from './catalog'
 import { clauseOf, openPolicies, rowCondition, stateFor } from './policy'
-import { removeOwnerRow, type Row, type SeedTable } from './seed'
+import { grantsPrivilege, removeRival, revokePrivilege, type Row, type SeedResult, type SeedTable } from './seed'
 import { type RunResult, runAs } from './session'
 import { ident, literal, tableSql } from './sql'
-import { type Actor, type AttackResult, type Operation } from './types'
+import { type Actor, type AttackResult, type Operation, USER_A, USER_B } from './types'
 
 const ACTORS: Actor[] = ['anon', 'userB', 'userA']
 const CHANGED_NOW = `xmin::text = (pg_current_xact_id()::text::bigint % 4294967296)::text`
 const WITHOUT_FK = 'set local session_replication_role = replica;'
+
+/**
+ * 준비된 테이블을 모두 공격한다. only를 주면 그 테이블만 공격한다.
+ * 회원들은 권한 명단에 없는 상태여야 한다. 명단 자체를 공격할 때만 노릴 대상으로 A의 행을 남겨 둔다.
+ */
+export async function attackAll(db: PGlite, catalog: Catalog, seeded: SeedResult, only?: string): Promise<AttackResult[]> {
+  const results: AttackResult[] = []
+  const attack = async (tables: TableInfo[]) => {
+    for (const table of tables) {
+      const rows = seeded.tables.get(table.name)
+      if (rows && (!only || table.name === only)) results.push(...(await attackTable(db, table, rows)))
+    }
+  }
+  await revokePrivilege(db, catalog, seeded, USER_B)
+  await attack(catalog.tables.filter(grantsPrivilege))
+  await revokePrivilege(db, catalog, seeded, USER_A)
+  await attack(catalog.tables.filter((table) => !grantsPrivilege(table)))
+  return results
+}
 
 /**
  * 비회원과 B는 A의 데이터를 노리고, A는 같은 작업을 본인 데이터에 한다.
@@ -114,7 +133,7 @@ async function insert(context: Context): Promise<AttackResult[]> {
   // 트리거가 소유자를 바꿀 수 있으므로 A 명의의 행이 실제로 생겼는지 확인한다.
   const ownerA = table.owner && seed.rowA[table.owner.column]
   const ownedByA = table.owner && ownerA ? `${ident(table.owner.column)}::text = ${literal(ownerA)} and` : ''
-  const run = await runAs(db, actor, `insert into ${target} ${values}`, removeOwnerRow(table, ownerA),
+  const run = await runAs(db, actor, `insert into ${target} ${values}`, removeRival(table, ownerA, seed.rowA),
     `select count(*)::int as n from ${target} where ${ownedByA} ${CHANGED_NOW}`)
   return [result(context, 'insert', run, run.ok ? Number(run.checked?.n ?? 0) : 0)]
 }
@@ -132,7 +151,7 @@ async function update(context: Context): Promise<AttackResult[]> {
   if (!run.ok && run.code === '42501' && actor === 'userB' && owner && usable.includes(owner)) {
     // WITH CHECK가 소유자를 요구해도 행을 자기 것으로 바꾸면 통과할 수 있다.
     const steal = await runAs(db, actor, `update ${target} set ${ident(owner)} = ${value(seed.rowB[owner])} where ${whereA}`,
-      context.setup + (removeOwnerRow(table, seed.rowB[owner]) ?? ''))
+      context.setup + (removeRival(table, seed.rowB[owner], seed.rowB) ?? ''))
     if (steal.ok ? steal.affected > 0 : steal.code !== '42501') run = steal
   }
   const main = result(context, 'update', run, run.ok ? run.affected : 0)

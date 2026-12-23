@@ -140,7 +140,9 @@ function inferOwner(table: TableInfo, tables: TableInfo[]): Owner | null {
     const narrowed = candidates.filter((name) => inPolicy.includes(name))
     if (narrowed.length === 1) return { column: narrowed[0]!, source: 'fk' }
     if (narrowed.length > 1) return null
-    const named = OWNER_NAMES.find((name) => candidates.includes(name))
+    // reviewed_by처럼 비워 둘 수 있는 회원 컬럼보다 반드시 있어야 하는 하나가 주인에 가깝다.
+    const required = candidates.filter((name) => table.columns.some((column) => column.name === name && column.notNull))
+    const named = OWNER_NAMES.find((name) => candidates.includes(name)) ?? (required.length === 1 ? required[0] : undefined)
     return named ? { column: named, source: 'fk' } : null
   }
   if (inPolicy.length > 0) return inPolicy.length === 1 ? { column: inPolicy[0]!, source: 'policy' } : null

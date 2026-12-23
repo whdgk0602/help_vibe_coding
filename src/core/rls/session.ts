@@ -5,10 +5,10 @@ export type RunResult =
   | { ok: true; rows: Record<string, unknown>[]; affected: number; checked?: Record<string, unknown> }
   | { ok: false; code: string; message: string }
 
-const IDENTITY: Record<Actor, { role: 'anon' | 'authenticated'; sub?: string }> = {
+const IDENTITY: Record<Actor, { role: 'anon' | 'authenticated'; sub?: string; aal?: 'aal1' }> = {
   anon: { role: 'anon' },
-  userA: { role: 'authenticated', sub: USER_A },
-  userB: { role: 'authenticated', sub: USER_B },
+  userA: { role: 'authenticated', sub: USER_A, aal: 'aal1' },
+  userB: { role: 'authenticated', sub: USER_B, aal: 'aal1' },
 }
 
 /**

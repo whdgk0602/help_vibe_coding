@@ -67,6 +67,21 @@ describe('안전한 앱을 취약하다고 하지 않는다', () => {
         $$ select exists (select 1 from public.profiles where id = auth.uid() and role = 'admin') $$;
       alter table profiles enable row level security; create policy p on profiles using (auth.uid() = id or is_admin());`))
       .toMatchObject({ 'rls/read:profiles': 'passed', 'rls/write:profiles': 'passed' }))
+  test.each(['admin_users', 'staff', 'team_admins'])('명단에 있으면 관리자가 되는 테이블: %s', async (list) => {
+    const sql = `create table ${list}(id serial primary key, user_id uuid not null unique references auth.users);
+      create function is_admin() returns boolean language sql stable security definer as
+        $$ select exists (select 1 from public.${list} where user_id = auth.uid()) $$;
+      alter table ${list} enable row level security; create policy a on ${list} using (is_admin());
+      ${profiles} alter table profiles enable row level security; create policy a on profiles using (auth.uid() = id or is_admin());
+      create table products(id serial primary key, name text); alter table products enable row level security;
+      create policy a on products using (is_admin());`
+    expect(Object.values(await statuses(sql)).filter((status) => status !== 'passed')).toEqual(['needs_review'])
+    // 확인 필요는 외부에서 호출할 수 있는 is_admin() 함수 하나뿐이다.
+    expect(await statuses(sql)).toMatchObject({ 'rls/definer:is_admin': 'needs_review' })
+  })
+  test('관리자 명단이 열려 있으면 여전히 재현한다', async () =>
+    expect(await statuses('create table admin_users(user_id uuid primary key references auth.users, email text);'))
+      .toMatchObject({ 'rls/read:admin_users': 'reproduced', 'rls/write:admin_users': 'reproduced', 'rls/insert:admin_users': 'reproduced' }))
   test('service_role 전용 정책은 외부 접근으로 보지 않는다', async () =>
     expect(await statuses(`${profiles} alter table profiles enable row level security;
       create policy s on profiles to service_role using (phone is not null) with check (true);`))
@@ -106,4 +121,41 @@ describe('실제 프로젝트의 SQL을 처리한다', () => {
     expect(await statuses(`create table profiles(id uuid primary key default gen_random_uuid(), user_id uuid not null unique references auth.users);
       create table posts(id serial primary key, author_id uuid not null references profiles(id), address text);`))
       .toMatchObject({ 'rls/read:posts': 'reproduced', 'rls/write:posts': 'reproduced', 'rls/insert:posts': 'reproduced' }))
+
+  test('MFA와 예약 작업 등 Supabase 기본 테이블을 참조해도 판정한다', async () =>
+    expect(await statuses(`${profiles} alter table profiles enable row level security;
+      create policy own on profiles using (auth.uid() = id);
+      create policy mfa on profiles as restrictive to authenticated using (array[(select auth.jwt() ->> 'aal')] <@ (
+        select case when count(id) > 0 then array['aal2'] else array['aal1', 'aal2'] end
+        from auth.mfa_factors where user_id = auth.uid() and status = 'verified'));
+      do $$ begin if exists (select 1 from cron.job where jobname = 'x') then perform cron.unschedule('x'); end if; end $$;
+      do $$ begin perform cron.schedule('x', '* * * * *', 'select 1'); end $$;
+      create function migrated() returns bigint language sql as 'select count(*) from supabase_migrations.schema_migrations';`))
+      .toMatchObject({ 'rls/read:profiles': 'passed', 'rls/write:profiles': 'passed' }))
+
+  test('본인은 MFA 정책이 있어도 자기 데이터를 쓸 수 있다', async () => {
+    const { attacks } = await scan(files(`${profiles} alter table profiles enable row level security;
+      create policy own on profiles to authenticated using (auth.uid() = id and (auth.jwt() ->> 'aal') = 'aal1');`))
+    expect(attacks.find((a) => a.actor === 'userA' && a.operation === 'select')?.outcome).toBe('allowed')
+  })
+
+  test('검토자처럼 비워 둘 수 있는 회원 컬럼은 소유자로 보지 않는다', async () =>
+    expect(await statuses(`${profiles}
+      create table petitions(id uuid primary key default gen_random_uuid(), student_id uuid not null references profiles,
+        batch int not null default 1, phone text, reviewed_by uuid references profiles, unique (student_id, batch));`))
+      .toMatchObject({ 'rls/read:petitions': 'reproduced', 'rls/insert:petitions': 'reproduced' }))
+
+  test('연결 테이블과 한 줄짜리 설정 테이블을 판정한다', async () =>
+    expect(await statuses(`create table products(id serial primary key); create table tags(id serial primary key);
+      create table product_tags(product_id int references products, tag_id int references tags, primary key (product_id, tag_id));
+      create table shop_config(id int primary key default 1 check (id = 1), title text); insert into shop_config values (1, 'x');
+      alter table shop_config enable row level security; create policy r on shop_config for select using (true);`))
+      .toMatchObject({
+        'rls/insert:product_tags': 'needs_review', 'rls/write:product_tags': 'needs_review',
+        'rls/read:shop_config': 'needs_review', 'rls/write:shop_config': 'passed', 'rls/insert:shop_config': 'passed',
+      }))
+
+  test('JSON 컬럼의 종류를 확인하는 CHECK가 있어도 판정한다', async () =>
+    expect(await statuses(`create table forms(id serial primary key, user_id uuid not null references auth.users, phone text,
+      fields jsonb not null check (jsonb_typeof(fields) = 'array'));`)).toMatchObject({ 'rls/read:forms': 'reproduced' }))
 })

@@ -64,3 +64,40 @@ test('대상 테이블을 찾는다', async () => {
 test('대상을 알 수 없는 실패는 전체에 영향을 준다', async () => {
   expect(await run(`do $$ begin raise exception 'x'; end $$`)).toMatchObject([{ scope: 'all' }])
 })
+
+test('DO 블록이 실패하면 안에서 다루는 대상만 영향을 받는다', async () => {
+  const failures = await run(`
+    do $$ declare v uuid; begin -- create policy x on y
+      insert into missing(id) values (v); raise notice 'alter table z'; end $$;
+    do $$ begin if not exists (select 1 from pg_policies where policyname = 'p') then
+      create policy "p; q" on public.nope for update using (true); alter table nope2 drop constraint c; end if; end $$;
+    do $$ begin execute 'create policy p on nope3 using (true)'; end $$;`)
+  expect(failures.map((f) => f.scope)).toEqual([
+    'ignored', { tables: ['public.nope', 'public.nope2'] }, { tables: ['public.nope3'] },
+  ])
+})
+
+test('DO 블록이 무엇을 바꾸는지 확실하지 않으면 전체에 영향을 준다', async () => {
+  const failures = await run(`
+    do $$ declare t text; begin insert into missing values (1);
+      foreach t in array array['a'] loop execute format('alter table %I enable row level security', t); end loop; end $$;
+    do $$ begin insert into missing values (1); perform open_everything(); end $$;
+    do $$ begin insert into missing values (1); alter default privileges in schema public grant all on tables to anon; end $$;`)
+  expect(failures.map((f) => f.scope)).toEqual(['all', 'all', 'all'])
+})
+
+test('외부 데이터 연결과 WITH로 시작하는 데이터 입력의 실패 범위를 안다', async () => {
+  const failures = await run(`
+    create foreign data wrapper w handler missing_handler;
+    create server s foreign data wrapper w;
+    create foreign table stripe.customers (id text) server s;
+    with v(a) as (values (1)) insert into missing select a from v;`)
+  expect(failures.map((f) => f.scope)).toEqual(['ignored', 'ignored', { tables: ['stripe.customers'] }, 'ignored'])
+})
+
+test('읽기만 하는 DO 확인 블록의 실패는 판정에 영향을 주지 않는다', async () => {
+  const failures = await run(`
+    do $$ declare n int; begin select count(*) into n from missing where a in (1); if n = 0 then raise exception 'x'; end if; end $$;
+    do $$ declare n int; begin select open_everything() into n from missing; end $$;`)
+  expect(failures.map((f) => f.scope)).toEqual(['ignored', 'all'])
+})
