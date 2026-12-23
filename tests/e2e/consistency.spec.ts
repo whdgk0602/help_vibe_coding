@@ -11,9 +11,10 @@ test('검증하지 않은 SQL 옆에 고쳐졌다고 표시하지 않는다', as
   await checkbox.focus()
   await page.keyboard.press('Space')
   await expect(page.getByText('공개 설정을 반영해 다시 점검하는 중입니다.')).toBeVisible()
-  await page.getByRole('button', { name: VERIFY }).click()
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('messages의 읽기는 공개 의도로 지정했습니다.', { timeout: 40_000 })
   await expect(checkbox).toBeFocused()
+  // 비활성으로 표시된 동안에도 사용자는 누를 수 있다. Playwright가 기다리지 않게 한다.
+  await page.getByRole('button', { name: VERIFY }).click({ force: true })
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('messages의 읽기는 공개 의도로 지정했습니다.', { timeout: 40_000 })
   await page.goBack()
   await page.getByRole('link', { name: /messages에서 다른 회원의 데이터를 수정·삭제/ }).click()
   await expect(page.getByRole('status')).toBeEmpty()

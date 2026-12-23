@@ -52,6 +52,7 @@ test('확인 필요 항목은 수정 버튼 없이 안내하고, 공개 의도�
   await expect(page.getByRole('button', { name: VERIFY })).toHaveCount(0)
   await page.getByRole('checkbox', { name: '누구나 봐도 되는 데이터예요' }).check()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('posts의 읽기는 공개 의도로 지정했습니다.', { timeout: 40_000 })
+  await expect(page.getByRole('checkbox', { name: '누구나 봐도 되는 데이터예요' })).toBeFocused()
   await page.goBack()
   await expect(page.getByTestId('counts')).toHaveText(/확인 필요\s*0\s*통과\s*5/)
 })
