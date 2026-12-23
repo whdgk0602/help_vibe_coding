@@ -158,4 +158,9 @@ describe('실제 프로젝트의 SQL을 처리한다', () => {
   test('JSON 컬럼의 종류를 확인하는 CHECK가 있어도 판정한다', async () =>
     expect(await statuses(`create table forms(id serial primary key, user_id uuid not null references auth.users, phone text,
       fields jsonb not null check (jsonb_typeof(fields) = 'array'));`)).toMatchObject({ 'rls/read:forms': 'reproduced' }))
+
+  test('마지막으로 고친 사람을 주인으로 보지 않는다', async () =>
+    expect(await statuses(`create table site_config(id int primary key default 1 check (id = 1), email text, updated_by uuid references auth.users);
+      alter table site_config enable row level security; create policy r on site_config for select using (true);`))
+      .toMatchObject({ 'rls/read:site_config': 'needs_review', 'rls/write:site_config': 'passed' }))
 })

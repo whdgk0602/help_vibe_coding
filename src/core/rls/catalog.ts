@@ -128,12 +128,16 @@ export async function readCatalog(db: PGlite): Promise<Catalog> {
 
 const OWNER_NAMES = ['user_id', 'owner_id', 'author_id', 'created_by', 'profile_id', 'userId', 'ownerId']
 
+/** 행의 주인이 아니라 처리한 사람을 적는 컬럼 */
+const HANDLER = /^(updated|modified|edited|reviewed|approved|granted|deleted)_?by(_id)?$/i
+
 function inferOwner(table: TableInfo, tables: TableInfo[]): Owner | null {
   const elsewhere = table.columns.filter((column) => column.fk && !pointsToUser(column, tables)).map((column) => column.name)
   const inPolicy = table.columns
     .map((column) => column.name)
     .filter((name) => !elsewhere.includes(name) && table.policies.some((p) => comparesOwner(p.using, name) || comparesOwner(p.check, name)))
   const candidates = table.columns.filter((column) => pointsToUser(column, tables)).map((column) => column.name)
+    .filter((name) => !HANDLER.test(name) || inPolicy.includes(name))
 
   if (candidates.length > 0) {
     if (candidates.length === 1) return { column: candidates[0]!, source: 'fk' }
