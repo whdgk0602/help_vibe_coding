@@ -1,5 +1,4 @@
 # 진행 상황 (2026-12-23)
 
-- M0, M1: 완료, 로컬 `main`에 병합됨
-- M2: `feat/m2-demo-ui` 브랜치에서 구현과 독립 검토 반영까지 완료. `main` 병합은 사용자 승인 대기
-- 다음: M3(ZIP 업로드) 계획 작성. 시작 전에 pgvector 지원 여부와 60초 제한을 정한다(`DECISIONS.md`의 "공개 프로젝트 11개로 시험" 참고)
+- M0~M2: 완료, 로컬 `main`에 병합됨
+- M3: `feat/m3-zip-upload` 브랜치. 계획은 `docs/superpowers/plans/2026-12-23-zip-and-code-rules.md`, 구현은 사용자 승인 대기
