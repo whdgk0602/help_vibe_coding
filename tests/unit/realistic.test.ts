@@ -75,9 +75,10 @@ describe('안전한 앱을 취약하다고 하지 않는다', () => {
       ${profiles} alter table profiles enable row level security; create policy a on profiles using (auth.uid() = id or is_admin());
       create table products(id serial primary key, name text); alter table products enable row level security;
       create policy a on products using (is_admin());`
-    expect(Object.values(await statuses(sql)).filter((status) => status !== 'passed')).toEqual(['needs_review'])
-    // 확인 필요는 외부에서 호출할 수 있는 is_admin() 함수 하나뿐이다.
-    expect(await statuses(sql)).toMatchObject({ 'rls/definer:is_admin': 'needs_review' })
+    // 외부에서 호출할 수 있는 함수와, 명단에 있으면 접근할 수 있다는 안내만 남는다.
+    expect(Object.entries(await statuses(sql)).filter(([, status]) => status !== 'passed').sort()).toEqual([
+      ['rls/definer:is_admin', 'needs_review'], [`rls/roster:${list}`, 'needs_review'],
+    ])
   })
   test('관리자 명단이 열려 있으면 여전히 재현한다', async () =>
     expect(await statuses('create table admin_users(user_id uuid primary key references auth.users, email text);'))

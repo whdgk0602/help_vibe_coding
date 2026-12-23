@@ -18,6 +18,10 @@ export interface AttackResult {
   columns?: string[]
   /** SELECT로 실제 반환된 행. 최대 5개이며 차단된 경우 본인 행만 있을 수 있음 */
   rows?: Record<string, string | null>[]
+  /** rows와 같은 순서로, 그 행이 누구의 테스트 데이터인지 */
+  who?: ('userA' | 'userB' | null)[]
+  /** 이 권한 명단에 들어 있을 때만 성공함 */
+  roster?: string
   /** WHERE 없는 요청에서만 성공함. Supabase API는 기본 설정에서 이런 요청을 막는다. */
   blind?: boolean
   /** 행이 이 조건을 만족하는 상태일 때만 성공함 (정책 식) */

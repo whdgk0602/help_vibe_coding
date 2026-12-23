@@ -81,6 +81,46 @@ export function splitSql(source: string): Statement[] {
   return statements
 }
 
+export interface Token {
+  kind: 'word' | 'name' | 'string' | 'comment' | 'space' | 'mark'
+  text: string
+}
+
+/** 따옴표, 달러 문자열, 주석을 통째로 묶어 나눈다. */
+export function tokenize(source: string): Token[] {
+  const tokens: Token[] = []
+  let i = 0
+  const push = (kind: Token['kind'], end: number) => {
+    tokens.push({ kind, text: source.slice(i, end) })
+    i = end
+  }
+  while (i < source.length) {
+    const c = source[i]!
+    if (/\s/.test(c)) {
+      let end = i + 1
+      while (end < source.length && /\s/.test(source[end]!)) end++
+      push('space', end)
+    } else if (source.startsWith('--', i)) {
+      const end = source.indexOf('\n', i)
+      push('comment', end < 0 ? source.length : end)
+    } else if (source.startsWith('/*', i)) push('comment', blockCommentEnd(source, i))
+    else if (c === "'") push('string', quotedEnd(source, i, false))
+    else if (/e/i.test(c) && source[i + 1] === "'") push('string', quotedEnd(source, i + 1, true))
+    else if (c === '"') push('name', quotedEnd(source, i, false))
+    else if (c === '$') {
+      const tag = /^\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/u.exec(source.slice(i, i + 80))?.[0]
+      const close = tag ? source.indexOf(tag, i + tag.length) : -1
+      if (tag && close >= 0) push('string', close + tag.length)
+      else push('mark', i + 1)
+    } else if (WORD.test(c)) {
+      let end = i
+      while (end < source.length && WORD.test(source[end]!)) end++
+      push('word', end)
+    } else push('mark', i + 1)
+  }
+  return tokens
+}
+
 function blockCommentEnd(source: string, from: number): number {
   let depth = 0
   for (let i = from; i < source.length; i++) {

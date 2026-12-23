@@ -77,17 +77,18 @@ export async function verifyFix(files: SqlFile[], table: string, fixSql: string,
     const same = (a: AttackResult, b: AttackResult) => a.actor === b.actor && a.operation === b.operation
     const targets = reproducedOperations(before.findings, table)
     const attacksBlocked = before.attacks
-      .filter((a) => a.table === table && a.actor !== 'userA' && a.outcome === 'allowed' && targets.includes(a.operation))
-      .every((attack) => after.filter((a) => same(a, attack)).every((a) =>
+      .filter((a) => a.table === table && a.actor !== 'userA' && a.outcome === 'allowed' && !a.roster && targets.includes(a.operation))
+      .every((attack) => after.filter((a) => same(a, attack) && !a.roster).every((a) =>
         a.outcome === 'blocked' || (a.condition !== undefined && a.operation === 'select')))
     const lostAccess = before.attacks
       .filter((a) => a.table === table && a.actor === 'userA' && a.outcome === 'allowed')
-      .filter((own) => after.find((a) => same(a, own))?.outcome !== 'allowed')
+      // 관리자 권한 덕분에만 되는 것은 본인 접근이 유지된 것이 아니다.
+      .filter((own) => !after.some((a) => same(a, own) && a.outcome === 'allowed' && (!a.roster || own.roster)))
       .map((a) => a.operation)
     const ownerPreserved = lostAccess.length === 0
     const newlyExposed = after
       .filter((a) => a.actor !== 'userA' && a.outcome === 'allowed')
-      .filter((a) => !before.attacks.some((b) => b.table === table && same(a, b) && b.outcome === 'allowed'))
+      .filter((a) => !before.attacks.some((b) => b.table === table && same(a, b) && b.outcome === 'allowed' && (a.roster || !b.roster)))
       .map(({ actor, operation }) => ({ actor, operation }))
     return {
       fixed: attacksBlocked && ownerPreserved && newlyExposed.length === 0,

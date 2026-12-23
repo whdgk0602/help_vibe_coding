@@ -1,7 +1,7 @@
 import type { PGlite } from '@electric-sql/pglite'
 import type { Catalog, TableInfo } from './catalog'
 import { clauseOf, openPolicies, rowCondition, stateFor } from './policy'
-import { grantsPrivilege, removeRival, revokePrivilege, type Row, type SeedResult, type SeedTable } from './seed'
+import { grantsPrivilege, leaveRoster, removeRival, type Row, type SeedResult, type SeedTable } from './seed'
 import { type RunResult, runAs } from './session'
 import { ident, literal, tableSql } from './sql'
 import { type Actor, type AttackResult, type Operation, USER_A, USER_B } from './types'
@@ -10,37 +10,69 @@ const ACTORS: Actor[] = ['anon', 'userB', 'userA']
 const CHANGED_NOW = `xmin::text = (pg_current_xact_id()::text::bigint % 4294967296)::text`
 const WITHOUT_FK = 'set local session_replication_role = replica;'
 
-/**
- * 준비된 테이블을 모두 공격한다. only를 주면 그 테이블만 공격한다.
- * 회원들은 권한 명단에 없는 상태여야 한다. 명단 자체를 공격할 때만 노릴 대상으로 A의 행을 남겨 둔다.
- */
+/** 명단에 있으면 권한이 생기는 테이블과, 회원을 명단에서 빼는 SQL */
+interface Roster {
+  name: string
+  leave: Record<'userA' | 'userB', string>
+}
+
+/** 준비된 테이블을 모두 공격한다. only를 주면 그 테이블만 공격한다. */
 export async function attackAll(db: PGlite, catalog: Catalog, seeded: SeedResult, only?: string): Promise<AttackResult[]> {
+  const rosters = await findRosters(db, catalog, seeded)
   const results: AttackResult[] = []
-  const attack = async (tables: TableInfo[]) => {
-    for (const table of tables) {
-      const rows = seeded.tables.get(table.name)
-      if (rows && (!only || table.name === only)) results.push(...(await attackTable(db, table, rows)))
-    }
+  for (const table of catalog.tables) {
+    const rows = seeded.tables.get(table.name)
+    if (rows && (!only || table.name === only)) results.push(...(await attackTable(db, table, rows, rosters)))
   }
-  await revokePrivilege(db, catalog, seeded, USER_B)
-  await attack(catalog.tables.filter(grantsPrivilege))
-  await revokePrivilege(db, catalog, seeded, USER_A)
-  await attack(catalog.tables.filter((table) => !grantsPrivilege(table)))
   return results
 }
+
+/** 이름이 관리자 명단 같아도, 가입만 하면 들어가거나 스스로 들어갈 수 있으면 권한 명단이 아니다. */
+async function findRosters(db: PGlite, catalog: Catalog, seeded: SeedResult): Promise<Roster[]> {
+  const candidates = catalog.tables.filter((table) => grantsPrivilege(table) && seeded.tables.has(table.name) && !seeded.automatic.has(table.name))
+    .map((table) => ({ table, name: table.name, leave: { userA: leaveRoster(table, seeded, USER_A), userB: leaveRoster(table, seeded, USER_B) } }))
+  const members = candidates.map(({ leave }) => leave.userA).join('')
+  const rosters: Roster[] = []
+  for (const { table, name, leave } of candidates) {
+    const [join] = await insert(contextFor(db, table, seeded.tables.get(name)!, 'userA', members))
+    if (join!.outcome !== 'allowed') rosters.push({ name, leave })
+  }
+  return rosters
+}
+
+const contextFor = (db: PGlite, table: TableInfo, seed: SeedTable, actor: Actor, members: string): Context =>
+  ({ db, table, seed, actor, members, target: tableSql(table.name), whereA: matchRow(table, seed.rowA), setup: '' })
 
 /**
  * 비회원과 B는 A의 데이터를 노리고, A는 같은 작업을 본인 데이터에 한다.
  * blind 결과는 WHERE가 있으면 막히고 없으면 성공할 때만, condition 결과는 행이 특정 상태일 때만 성공하면 추가된다.
+ *
+ * 회원은 권한 명단에 없는 상태로 시도한다. 그래야 정상적인 관리자 정책을 뚫린 것으로 오해하지 않는다.
+ * 막혔다면 명단에 넣고 다시 시도해 roster로 표시한다.
  */
-export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable): Promise<AttackResult[]> {
+export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable, rosters: Roster[] = []): Promise<AttackResult[]> {
   const results: AttackResult[] = []
   for (const actor of ACTORS) {
-    const context: Context = { db, table, seed, actor, target: tableSql(table.name), whereA: matchRow(table, seed.rowA), setup: '' }
+    // A를 명단에서 찾아야 소유자가 정해지는 테이블이면 A는 명단에 남는다.
+    const ownerTable = table.columns.find((column) => column.name === table.owner?.column)?.fk?.table
+    const away = actor === 'anon' ? [] : rosters.filter(({ name }) => actor === 'userB' || name !== ownerTable)
+    const leaving = (names: Roster[]) => (actor === 'anon' ? '' : names.map(({ leave }) => leave[actor]).join(''))
+    const context = contextFor(db, table, seed, actor, leaving(away))
     for (const [operation, run] of Object.entries(OPERATIONS) as [Operation, Attempt][]) {
-      const main = await run(context)
+      let main = await run(context)
+      if (actor !== 'userA' && main.every((r) => r.outcome === 'blocked')) main.push(...(await conditional(context, operation, run)))
+      if (!main.some((r) => r.outcome === 'allowed' && !r.blind)) {
+        if (actor === 'userA' && away.length > 0) {
+          const inside = (await run({ ...context, members: '' })).find((r) => r.outcome === 'allowed')
+          if (inside) main = [{ ...inside, roster: away.map(({ name }) => name).join(', ') }]
+        } else if (actor === 'userB') {
+          for (const roster of away.filter(({ name }) => name !== table.name)) {
+            const inside = (await run({ ...context, members: leaving(away.filter((other) => other !== roster)) })).find((r) => r.outcome === 'allowed' && !r.blind)
+            if (inside) main.push({ ...inside, roster: roster.name })
+          }
+        }
+      }
       results.push(...main)
-      if (actor !== 'userA' && main.every((r) => r.outcome === 'blocked')) results.push(...(await conditional(context, operation, run)))
     }
   }
   return results
@@ -77,6 +109,8 @@ interface Context {
   actor: Actor
   target: string
   whereA: string
+  /** 행위자를 권한 명단에서 빼는 SQL */
+  members: string
   /** 공격 직전에 관리자로 실행할 SQL */
   setup: string
 }
@@ -109,18 +143,23 @@ async function select(context: Context): Promise<AttackResult[]> {
   if (columns.length === 0)
     return [result(context, 'select', { ok: false, code: '42501', message: 'SELECT 권한이 없습니다' }, 0)]
   const run = await runAs(context.db, context.actor,
-    `select ${columns.map((name) => `${ident(name)}::text as ${ident(name)}`).join(', ')} from ${context.target}`, context.setup)
+    `select ${columns.map((name) => `${ident(name)}::text as ${ident(name)}`).join(', ')} from ${context.target}`, context.members + context.setup)
   if (!run.ok) return [result(context, 'select', run, 0)]
 
   const { primaryKey, owner: ownerInfo } = context.table
   const owner = ownerInfo?.column
   const readable = (names: string[]) => names.length > 0 && names.every((name) => columns.includes(name))
   const identity = readable(primaryKey) ? primaryKey : owner && readable([owner]) ? [owner] : columns
-  const readA = run.rows.some((row) => identity.every((name) => row[name] === context.seed.rowA[name]))
+  const isRow = (row: Record<string, unknown>, seeded: Row) => identity.every((name) => row[name] === seeded[name])
+  const all = run.rows.map((row) => ({ row: row as Row, who: isRow(row, context.seed.rowA) ? 'userA' as const : isRow(row, context.seed.rowB) ? 'userB' as const : null }))
+  const readA = all.some(({ who }) => who === 'userA')
+  // 화면에서 비교할 테스트 데이터를 앞에 둔다.
+  const shown = [...all.filter(({ who }) => who), ...all.filter(({ who }) => !who)].slice(0, 5)
   return [{
     ...result(context, 'select', run, readA ? run.rows.length : 0),
     columns,
-    rows: run.rows.slice(0, 5) as Row[],
+    rows: shown.map(({ row }) => row),
+    who: shown.map(({ who }) => who),
     ...(owner && columns.includes(owner) ? { owners: new Set(run.rows.map((row) => row[owner])).size } : {}),
   }]
 }
@@ -133,7 +172,7 @@ async function insert(context: Context): Promise<AttackResult[]> {
   // 트리거가 소유자를 바꿀 수 있으므로 A 명의의 행이 실제로 생겼는지 확인한다.
   const ownerA = table.owner && seed.rowA[table.owner.column]
   const ownedByA = table.owner && ownerA ? `${ident(table.owner.column)}::text = ${literal(ownerA)} and` : ''
-  const run = await runAs(db, actor, `insert into ${target} ${values}`, removeRival(table, ownerA, seed.rowA),
+  const run = await runAs(db, actor, `insert into ${target} ${values}`, context.members + (removeRival(table, ownerA, seed.rowA) ?? ''),
     `select count(*)::int as n from ${target} where ${ownedByA} ${CHANGED_NOW}`)
   return [result(context, 'insert', run, run.ok ? Number(run.checked?.n ?? 0) : 0)]
 }
@@ -147,17 +186,21 @@ async function update(context: Context): Promise<AttackResult[]> {
   const column = usable.find((name) => name !== owner && !keys.includes(name)) ?? usable.find((name) => name !== owner) ?? usable[0]
   if (!column) return [result(context, 'update', { ok: false, code: '42501', message: 'UPDATE 권한이 없습니다' }, 0)]
 
-  let run = await runAs(db, actor, `update ${target} set ${ident(column)} = ${ident(column)} where ${whereA}`, context.setup)
+  const setup = context.members + context.setup
+  let run = await runAs(db, actor, `update ${target} set ${ident(column)} = ${ident(column)} where ${whereA}`, setup)
   if (!run.ok && run.code === '42501' && actor === 'userB' && owner && usable.includes(owner)) {
     // WITH CHECK가 소유자를 요구해도 행을 자기 것으로 바꾸면 통과할 수 있다.
-    const steal = await runAs(db, actor, `update ${target} set ${ident(owner)} = ${value(seed.rowB[owner])} where ${whereA}`,
-      context.setup + (removeRival(table, seed.rowB[owner], seed.rowB) ?? ''))
+    const take = `update ${target} set ${ident(owner)} = ${value(seed.rowB[owner])} where ${whereA}`
+    const ready = setup + (removeRival(table, seed.rowB[owner], seed.rowB) ?? '')
+    let steal = await runAs(db, actor, take, ready)
+    // 소유자가 권한 명단을 참조하면 명단에서 뺀 B를 가리킬 수 없다. 외래 키만 끄고 다시 본다.
+    if (!steal.ok && steal.code === '23503') steal = await runAs(db, actor, take, ready + WITHOUT_FK)
     if (steal.ok ? steal.affected > 0 : steal.code !== '42501') run = steal
   }
   const main = result(context, 'update', run, run.ok ? run.affected : 0)
   if (main.outcome !== 'blocked' || actor === 'userA') return [main]
 
-  const blind = await runAs(db, actor, `update ${target} set ${ident(column)} = ${value(seed.rowB[column])}`, context.setup,
+  const blind = await runAs(db, actor, `update ${target} set ${ident(column)} = ${value(seed.rowB[column])}`, setup,
     `select count(*)::int as n from ${target} where ${whereA.replace(`${ident(column)}::text is not distinct from ${value(seed.rowA[column])}`, 'true')} and ${CHANGED_NOW}`)
   return withBlind(main, blind, (checked) => Number(checked?.n) > 0)
 }
@@ -165,9 +208,9 @@ async function update(context: Context): Promise<AttackResult[]> {
 async function remove(context: Context): Promise<AttackResult[]> {
   const { db, actor, target, whereA } = context
   const attempt = async (sql: string, check?: string) => {
-    const run = await runAs(db, actor, sql, context.setup, check)
+    const run = await runAs(db, actor, sql, context.members + context.setup, check)
     // 다른 테이블이 참조해서 실패했다면 외래 키만 끄고 다시 본다. RLS는 그대로 적용된다.
-    return !run.ok && (run.code === '23503' || run.code === '23001') ? runAs(db, actor, sql, context.setup + WITHOUT_FK, check) : run
+    return !run.ok && (run.code === '23503' || run.code === '23001') ? runAs(db, actor, sql, context.members + context.setup + WITHOUT_FK, check) : run
   }
   const run = await attempt(`delete from ${target} where ${whereA}`)
   const main = result(context, 'delete', run, run.ok ? run.affected : 0)

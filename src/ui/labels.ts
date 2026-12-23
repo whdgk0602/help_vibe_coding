@@ -25,9 +25,12 @@ export function failureReasons(result: VerifyResult, before: AttackResult[]): st
   if (result.fixed) return []
   if (result.error) return [result.error]
   const wasOpen = (a: AttackResult) => before.some((b) => b.actor === a.actor && b.operation === a.operation && b.outcome === 'allowed')
-  const still = result.after.filter((a) => a.actor !== 'userA' && a.outcome !== 'blocked' && wasOpen(a))
+  const still = result.after.filter((a) => a.actor !== 'userA' && !a.roster && wasOpen(a))
+  const open = still.filter((a) => a.outcome === 'allowed')
+  const failed = still.filter((a) => a.outcome === 'error')
   return [
-    !result.attacksBlocked && `여전히 뚫립니다: ${list(still.map((a) => a.operation))}`,
+    !result.attacksBlocked && open.length > 0 && `여전히 뚫립니다: ${list(open.map((a) => a.operation))}`,
+    !result.attacksBlocked && failed.length > 0 && `오류가 나서 막혔는지 확인하지 못했습니다: ${list(failed.map((a) => a.operation))}`,
     result.lostAccess.length > 0 && `본인이 못 쓰게 됐습니다: ${list(result.lostAccess)}`,
     result.newlyExposed.length > 0 &&
       `새로 열렸습니다: ${result.newlyExposed.map((e) => `${ACTOR_LABEL[e.actor]} ${OPERATION_LABEL[e.operation]}`).join(', ')}`,

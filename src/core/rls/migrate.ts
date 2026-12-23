@@ -8,6 +8,7 @@ import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm'
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto'
 import { unaccent } from '@electric-sql/pglite/contrib/unaccent'
 import { uuid_ossp } from '@electric-sql/pglite/contrib/uuid_ossp'
+import { blockSteps, calledFunctions, stripComments, withoutHandlers } from './block'
 import { installCompat } from './compat'
 import { splitSql } from './split'
 import type { GrantMode } from './types'
@@ -69,13 +70,19 @@ export async function runMigrations(db: PGlite, files: SqlFile[]): Promise<Migra
         failures.push({ file: file.path, line, code: 'SKIPPED', message: 'COPY 데이터는 건너뛰었습니다', scope: 'ignored' })
         continue
       }
-      try {
-        await db.exec(sql)
-      } catch (error) {
+      const record = async (error: unknown) => {
         const e = error as { code?: string; message?: string }
         failures.push({
-          file: file.path, line, code: e.code ?? 'UNKNOWN', message: e.message ?? String(error), scope: scopeOf(sql),
+          file: file.path, line, code: e.code ?? 'UNKNOWN', message: e.message ?? String(error), scope: scopeOf(sql, await knownFunctions(db)),
         })
+      }
+      const swallowed = await runWithoutHandlers(db, sql)
+      if (swallowed === 'done') continue
+      try {
+        await db.exec(sql)
+        if (swallowed) await record(swallowed)
+      } catch (error) {
+        await record(error)
       }
     }
     // 덤프에 흔한 set row_security = off 같은 세션 설정이 공격 결과를 바꾸지 않게 한다.
@@ -83,6 +90,27 @@ export async function runMigrations(db: PGlite, files: SqlFile[]): Promise<Migra
     await db.exec(SEARCH_PATH)
   }
   return failures
+}
+
+/** 이미 있는 것을 다시 만들 때의 오류. 실제 프로젝트에서도 똑같이 건너뛴다. */
+const ALREADY_EXISTS = /^(42710|42P07|42701|42P06|42723|23505)$/
+
+/**
+ * EXCEPTION 처리는 실패를 숨긴다. 처리를 뺀 채로 먼저 실행해 숨은 실패를 찾는다.
+ * 그대로 성공하면 'done', 숨은 실패가 있으면 되돌리고 그 오류를 돌려준다.
+ */
+async function runWithoutHandlers(db: PGlite, sql: string): Promise<unknown> {
+  const bare = /^do\b/i.test(sql) ? withoutHandlers(sql) : undefined
+  if (!bare) return undefined
+  await db.exec('begin')
+  try {
+    await db.exec(bare)
+    await db.exec('commit')
+    return 'done'
+  } catch (error) {
+    await db.exec('rollback')
+    return ALREADY_EXISTS.test((error as { code?: string }).code ?? '') ? undefined : error
+  }
 }
 
 export function sortFiles(files: SqlFile[]): SqlFile[] {
@@ -131,9 +159,13 @@ export function tablesOf(sql: string): string[] {
   return grant ? (grant[1]!.match(new RegExp(NAME, 'giu')) ?? []).map(normalizeName) : []
 }
 
-function scopeOf(sql: string): FailureScope {
+/** 이 함수가 권한이나 구조를 바꾸지 않는다고 확인됐는지 */
+type IsKnown = (name: string) => boolean
+
+function scopeOf(sql: string, isKnown: IsKnown): FailureScope {
   const text = stripComments(sql)
-  if (/^do\b/i.test(text)) return scopeOfBlock(text)
+  if (/^do\b/i.test(text)) return scopeOfBlock(text, isKnown)
+  if (/^(insert|update|delete|with)\b/i.test(text) && !calledFunctions(text).every(isKnown)) return 'all'
   const view = VIEW.exec(text)
   if (view) return { view: normalizeName(view[1]!) }
   const definer = /\bsecurity\s+definer\b/i.test(text) && !/\breturns\s+(event_)?trigger\b/i.test(text) && FUNCTION.exec(text)
@@ -143,54 +175,48 @@ function scopeOf(sql: string): FailureScope {
   return tables.length > 0 ? { tables } : 'all'
 }
 
-/**
- * DO 블록 안의 문장들이 다루는 범위를 합친다. 실패하면 블록 전체가 취소되므로 모두 영향을 받는다.
- * 문자열을 조립해 실행하거나 모르는 함수를 부르면 무엇이 바뀔지 알 수 없어 전체로 본다.
- */
-function scopeOfBlock(block: string): FailureScope {
-  const body = /\$(\w*)\$([\s\S]*)\$\1\$/.exec(block)?.[2]
-  if (body === undefined) return 'all'
-  const code = stripComments(body)
-    .replace(/\bexecute\s+'((?:[^']|'')*)'\s*;/gi, (_, sql: string) => `; ${stripComments(sql.replaceAll("''", "'"))};`)
-    .replace(/'[^']*'/g, "''")
-  if (/\bexecute\b(?!\s+(?:on|function|procedure)\b)/i.test(code)) return 'all'
-
-  const scopes = splitSteps(code)
-    .filter((step) => /^(create|alter|drop|grant|revoke|insert|update|delete|truncate|with|perform|select)\b/i.test(step))
-    .map((step) => (/^select\b/i.test(step) && readsOnly(step) ? 'ignored' : scopeOf(step)))
-  if (scopes.length === 0) return 'all'
+/** DO 블록 안의 문장들이 다루는 범위를 합친다. 실패하면 블록 전체가 취소되므로 모두 영향을 받는다. */
+function scopeOfBlock(block: string, isKnown: IsKnown): FailureScope {
+  const steps = blockSteps(block, isKnown)
+  if (!steps?.some((step) => step.kind !== 'harmless')) return 'all'
   const tables = new Set<string>()
-  for (const scope of scopes) {
-    if (scope === 'ignored') continue
-    if (scope === 'all' || !('tables' in scope)) return 'all'
-    for (const table of scope.tables) tables.add(table)
+  for (const step of steps) {
+    if (step.kind !== 'schema') continue
+    for (const { sql } of splitSql(step.sql)) {
+      const scope = scopeOf(sql, isKnown)
+      if (scope === 'ignored') continue
+      if (scope === 'all' || !('tables' in scope)) return 'all'
+      for (const table of scope.tables) tables.add(table)
+    }
   }
   return tables.size > 0 ? { tables: [...tables] } : 'ignored'
 }
 
-/** 모르는 함수를 부르지 않는 SELECT */
-function readsOnly(select: string): boolean {
-  const known = /^(select|from|where|and|or|not|in|any|all|exists|on|as|values|case|when|then|else|count|max|min|sum|coalesce|array_agg|string_agg|to_regclass|now)$/i
-  return [...select.matchAll(/([\p{L}_][\p{L}\p{N}_$.]*|")\s*\(/gu)].every(([, name]) => known.test(name!))
-}
+const PLATFORM = /^(cron|net|pgmq|vault|realtime)\./
 
-/** 큰따옴표 이름 안의 글자에 속지 않게 문장이 시작될 수 있는 곳에서 나눈다. */
-function splitSteps(code: string): string[] {
-  const steps = ['']
-  for (const [token] of code.matchAll(/"[^"]*"|;|[\p{L}_][\p{L}\p{N}_$]*|[\s\S]/gu)) {
-    if (/^(;|begin|then|else|loop)$/i.test(token)) steps.push('')
-    else steps[steps.length - 1] += token
+/** 지금 DB에 있는 함수를 보고 판단한다. 없는 함수는 무엇을 하는지 알 수 없다. */
+async function knownFunctions(db: PGlite): Promise<IsKnown> {
+  const { rows } = await db.query<{ name: string; source: string | null }>(`
+    select p.proname as name, case when n.nspname in ('pg_catalog', 'information_schema') then null
+      else coalesce(p.prosrc, '') || coalesce(pg_get_function_sqlbody(p.oid), '') end as source
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace`)
+  const names = new Set(rows.map((row) => row.name))
+  const custom = rows.filter((row) => row.source)
+  const unsafe = new Set(custom.filter((row) => /\b(execute|create|alter|drop|grant|revoke|call|set_config)\b/i.test(row.source!)).map((row) => row.name))
+  // 바꾸는 함수를 부르는 함수도 마찬가지다.
+  for (let size = -1; size !== unsafe.size;) {
+    size = unsafe.size
+    for (const { name, source } of custom)
+      if (!unsafe.has(name) && (source!.match(/[\p{L}_][\p{L}\p{N}_$]*/gu) ?? []).some((word) => unsafe.has(word))) unsafe.add(name)
   }
-  return steps.map((step) => step.trim())
+  return (name) => {
+    const short = name.slice(name.lastIndexOf('.') + 1)
+    return PLATFORM.test(name) || (names.has(short) && !unsafe.has(short))
+  }
 }
 
 function normalizeName(raw: string): string {
   const parts = (raw.match(new RegExp(PART, 'gu')) ?? []).map((part) =>
     part.startsWith('"') ? part.slice(1, -1).replaceAll('""', '"') : part.toLowerCase())
   return parts.length > 1 ? parts.join('.') : `public.${parts[0]}`
-}
-
-function stripComments(sql: string): string {
-  return sql.replace(/'[^']*'|"[^"]*"|--[^\n]*|\/\*[\s\S]*?\*\//g, (token) =>
-    token.startsWith('--') || token.startsWith('/*') ? ' ' : token).trim()
 }

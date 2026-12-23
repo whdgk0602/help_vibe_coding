@@ -1,8 +1,9 @@
 import { expect, test } from 'vitest'
 import type { ScanResult, VerifyResult } from '../../src/core/rls/scan'
 import type { Finding, Status } from '../../src/core/rls/types'
+import { failureReasons } from '../../src/ui/labels'
 import { EngineError } from '../../src/flow/protocol'
-import { type Action, counts, errorMessage, reducer, type State } from '../../src/flow/state'
+import { type Action, counts, errorMessage, reducer, type State, verificationOf } from '../../src/flow/state'
 
 const finding = (id: string, status: Status = 'reproduced'): Finding =>
   ({ id, ruleId: id.split(':')[0]!, status, title: '', impact: '', evidence: [] })
@@ -28,7 +29,7 @@ test('취소와 실패', () => {
 })
 
 test('공개 의도를 바꾸면 다시 점검하고 그 테이블의 재검증을 지운다', () => {
-  const verification = { status: 'done', result: {} as VerifyResult } as const
+  const verification = { status: 'done', sql: 'x', result: {} as VerifyResult } as const
   const state = run(started, scanned, { type: 'verified', table: 'public.a', verification },
     { type: 'verified', table: 'public.b', verification }, { type: 'publicToggled', table: 'public.a' })
   expect(state).toMatchObject({ rescanning: true, publicTables: ['public.a'], verifications: { 'public.b': verification } })
@@ -52,4 +53,16 @@ test('오류 문구', () => {
   expect(errorMessage(new EngineError('load'))).toBe(
     '분석 도구를 불러오지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요. 계속되면 최신 Chrome이나 Edge를 써 주세요.')
   expect(errorMessage(new EngineError('failed', '원인'))).toBe('점검하지 못했습니다: 원인')
+})
+
+test('검증한 SQL과 화면의 SQL이 다르면 결과를 보여주지 않는다', () => {
+  const verifications = { 'public.a': { status: 'done', sql: 'x', result: {} as VerifyResult } } as const
+  expect(verificationOf(verifications, 'public.a', 'x')).toBe(verifications['public.a'])
+  expect(verificationOf(verifications, 'public.a', 'y')).toBeUndefined()
+})
+
+test('확인하지 못한 시도를 뚫렸다고 하지 않는다', () => {
+  const attack = (outcome: 'allowed' | 'error') => ({ actor: 'anon', operation: 'select', table: 'public.a', outcome, affectedRows: 0 }) as const
+  const result = { fixed: false, attacksBlocked: false, ownerPreserved: true, lostAccess: [], newlyExposed: [], after: [attack('error')] }
+  expect(failureReasons(result, [attack('allowed')])).toEqual(['오류가 나서 막혔는지 확인하지 못했습니다: 읽기'])
 })

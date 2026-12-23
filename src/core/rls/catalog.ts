@@ -31,6 +31,8 @@ export interface Owner {
   /** parent: 회원과 1:1인 테이블(via)을 거쳐 소유자를 알 수 있음 */
   source: 'fk' | 'policy' | 'name' | 'parent'
   via?: { table: string; column: string; owner: string }
+  /** 회원 컬럼이 여럿이라 추측했을 때, 나머지 회원 컬럼 */
+  others?: string[]
 }
 
 export interface TableInfo {
@@ -136,8 +138,9 @@ function inferOwner(table: TableInfo, tables: TableInfo[]): Owner | null {
   const inPolicy = table.columns
     .map((column) => column.name)
     .filter((name) => !elsewhere.includes(name) && table.policies.some((p) => comparesOwner(p.using, name) || comparesOwner(p.check, name)))
-  const candidates = table.columns.filter((column) => pointsToUser(column, tables)).map((column) => column.name)
-    .filter((name) => !HANDLER.test(name) || inPolicy.includes(name))
+  const members = table.columns.filter((column) => pointsToUser(column, tables))
+  const main = members.filter(({ name }) => !HANDLER.test(name) || inPolicy.includes(name))
+  const candidates = (main.length > 0 ? main : members.filter((column) => column.notNull)).map((column) => column.name)
 
   if (candidates.length > 0) {
     if (candidates.length === 1) return { column: candidates[0]!, source: 'fk' }
@@ -146,8 +149,9 @@ function inferOwner(table: TableInfo, tables: TableInfo[]): Owner | null {
     if (narrowed.length > 1) return null
     // reviewed_by처럼 비워 둘 수 있는 회원 컬럼보다 반드시 있어야 하는 하나가 주인에 가깝다.
     const required = candidates.filter((name) => table.columns.some((column) => column.name === name && column.notNull))
-    const named = OWNER_NAMES.find((name) => candidates.includes(name)) ?? (required.length === 1 ? required[0] : undefined)
-    return named ? { column: named, source: 'fk' } : null
+    const named = OWNER_NAMES.find((name) => candidates.includes(name))
+    if (named) return { column: named, source: 'fk' }
+    return required.length === 1 ? { column: required[0]!, source: 'fk', others: candidates.filter((name) => name !== required[0]) } : null
   }
   if (inPolicy.length > 0) return inPolicy.length === 1 ? { column: inPolicy[0]!, source: 'policy' } : null
   const named = OWNER_NAMES.find((name) => !elsewhere.includes(name) && table.columns.some((column) => column.name === name))

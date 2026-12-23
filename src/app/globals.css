@@ -43,10 +43,10 @@ button {
   cursor: pointer;
 }
 button:hover:not(:disabled) { border-color: var(--action); }
-button:disabled { color: var(--quiet); cursor: progress; }
+button:disabled, [aria-disabled='true'] { color: var(--quiet); cursor: progress; }
 button[data-primary] { border-color: var(--action); background: var(--action); color: #fff; }
 button[data-primary]:hover:not(:disabled) { background: #1d3787; }
-button[data-primary]:disabled { border-color: var(--quiet); background: var(--quiet); color: #fff; }
+button[data-primary]:disabled, button[data-primary][aria-disabled='true'] { border-color: var(--quiet); background: var(--quiet); color: #fff; }
 
 a { color: var(--action); }
 :focus-visible { outline: 3px solid var(--action); outline-offset: 2px; }

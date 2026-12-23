@@ -24,7 +24,6 @@ export interface PersonRow {
   /** 이 행의 주인. 회원이 아니면 undefined */
   owner?: Actor
   who: string
-  cells: string[]
 }
 
 interface Props {
@@ -32,8 +31,8 @@ interface Props {
   columns: string[]
   rows: PersonRow[]
   viewer: Actor
-  /** 이 시점에서 실제로 읽힌 행의 key */
-  visible: Set<string>
+  /** 이 시점에서 실제로 읽힌 행의 key와 값. 읽히지 않은 컬럼은 없다. */
+  visible: Map<string, Record<string, string | null>>
   /** 누구나 봐도 되는 데이터인지 아직 모르거나 공개로 지정함 */
   mayBePublic?: boolean
   animate?: boolean
@@ -50,14 +49,15 @@ export function PerspectiveTable({ caption, columns, rows, viewer, visible, mayB
         </thead>
         <tbody>
           {rows.map((row) => {
-            const seen = visible.has(row.key)
+            const values = visible.get(row.key)
+            const seen = values !== undefined
             const own = row.owner === viewer
             const note = !seen ? '가려짐' : own ? '내 정보' : mayBePublic ? '보임' : '남의 정보가 보임'
             return (
               <tr key={row.key} className={!seen ? styles.hidden : own ? styles.own : mayBePublic ? undefined : styles.exposed}>
                 <th scope="row">{row.who}</th>
-                {row.cells.map((cell, i) => (
-                  <td key={columns[i]}>{seen ? cell : <span className={styles.cell} aria-hidden="true">&nbsp;<span className={styles.cover} /></span>}</td>
+                {columns.map((column) => (
+                  <td key={column}>{values && column in values ? values[column] ?? '없음' : <span className={styles.cell} aria-hidden="true">&nbsp;<span className={styles.cover} /></span>}</td>
                 ))}
                 <td>{note}</td>
               </tr>

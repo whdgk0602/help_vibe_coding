@@ -37,6 +37,7 @@ export function judge(input: JudgeInput): Finding[] {
     const attacks = input.attacks.filter((attack) => attack.table === table.name)
     findings.push(...policyFindings(table, attacks), ...RULES.map((rule) => judgeAccess(rule, table, attacks, input)))
   }
+  findings.push(...rosterFindings(input))
 
   const known = new Set(input.catalog.tables.map((table) => table.name))
   const lost = new Set(input.failures.flatMap((f) => (typeof f.scope === 'object' && 'tables' in f.scope ? f.scope.tables : [])))
@@ -108,7 +109,8 @@ function policyFindings(table: TableInfo, attacks: AttackResult[]): Finding[] {
 function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], input: JudgeInput): Finding {
   const operations: readonly Operation[] = RULE_OPERATIONS[rule]
   const attacks = all.filter((a) => operations.includes(a.operation))
-  const hostile = attacks.filter((a) => a.actor !== 'userA')
+  const hostile = attacks.filter((a) => a.actor !== 'userA' && !a.roster)
+  const rosters = [...new Set(attacks.filter((a) => a.actor === 'userB' && a.roster).map((a) => short(a.roster!)))]
   const allowed = hostile.filter((a) => a.outcome === 'allowed' && !a.blind && !a.condition)
   const name = short(table.name)
   const base = { id: `${rule}:${table.name}`, ruleId: rule, evidence: asEvidence(attacks) }
@@ -165,7 +167,19 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
     return inconclusive(rule, table.name, `공격 시도가 접근 제한과 다른 이유로 실패했습니다: ${error.message}`, attacks)
   return { ...base, status: 'passed',
     title: allowed.length > 0 ? `${name}의 읽기는 공개 의도로 지정했습니다.` : `${name}에서 다른 사람의 ${RULE_LABEL[rule]} 시도를 막았습니다.`,
-    impact: '이 점검에서는 문제가 나오지 않았습니다.' }
+    impact: rosters.length > 0 ? `다만 ${rosters.join(', ')} 명단에 있는 회원은 접근할 수 있습니다.` : '이 점검에서는 문제가 나오지 않았습니다.' }
+}
+
+/** 권한 명단에 있을 때만 남의 데이터에 접근할 수 있었던 테이블을 명단별로 알린다. */
+function rosterFindings({ catalog, attacks }: JudgeInput): Finding[] {
+  return catalog.tables.flatMap(({ name }) => {
+    const inside = attacks.filter((a) => a.actor === 'userB' && a.roster === name)
+    if (inside.length === 0) return []
+    const tables = [...new Set(inside.map((a) => short(a.table)))]
+    return [review('rls/roster', name, `${short(name)} 명단에 있는 회원은 다른 사람의 데이터에 접근할 수 있습니다.`,
+      `관리자 명단이라면 정상입니다. 접근할 수 있었던 테이블: ${tables.join(', ')}`,
+      '누가 이 명단에 들어갈 수 있는지 확인하세요. 일반 회원도 들어간다면 정책에 소유자 조건을 추가하세요.', inside)]
+  })
 }
 
 const labelsOf = (attack: AttackResult) =>

@@ -18,6 +18,8 @@ export interface SeedResult {
   tables: Map<string, SeedTable>
   /** 테이블 → 실패 이유 */
   failed: Map<string, string>
+  /** 가입만 해도 회원의 행이 생기는 테이블 */
+  automatic: Set<string>
 }
 
 const MAX_ATTEMPTS = 10
@@ -25,7 +27,7 @@ const MAX_ATTEMPTS = 10
 /** 사용자 A와 B를 만들고 테이블마다 각자의 행을 하나씩 준비한다. */
 export async function seed(db: PGlite, catalog: Catalog): Promise<SeedResult> {
   await createUsers(db)
-  const result: SeedResult = { tables: new Map(), failed: new Map() }
+  const result: SeedResult = { tables: new Map(), failed: new Map(), automatic: new Set() }
   for (const table of sortByDependency(catalog.tables)) {
     try {
       const rowA = await prepareRow(db, table, result, USER_A)
@@ -83,13 +85,10 @@ export function grantsPrivilege(table: TableInfo): boolean {
     /(^|_)(admin|administrator|superuser|staff|moderator|manager|operator)(s|_users?|_members?|_accounts?|_profiles?)?$/.test(name)
 }
 
-/** 회원을 권한 명단에서 뺀다. 그대로 두면 정상적인 관리자 정책이 뚫린 것처럼 보인다. */
-export async function revokePrivilege(db: PGlite, catalog: Catalog, seeded: SeedResult, user: string) {
-  for (const table of catalog.tables.filter(grantsPrivilege)) {
-    const value = ownerValue(table, seeded, user)
-    if (value != null)
-      await db.exec(`begin; ${withoutTriggers(`delete from ${tableSql(table.name)} where ${ident(table.owner!.column)} = ${literal(value)};`)} commit;`)
-  }
+/** 회원을 명단에서 빼는 SQL. 롤백할 트랜잭션 안에서만 실행한다. */
+export function leaveRoster(table: TableInfo, seeded: SeedResult, user: string): string {
+  const value = ownerValue(table, seeded, user)
+  return value == null ? '' : withoutTriggers(`delete from ${tableSql(table.name)} where ${ident(table.owner!.column)} = ${literal(value)};`)
 }
 
 class SeedError extends Error {
@@ -154,7 +153,10 @@ async function prepareRow(db: PGlite, table: TableInfo, done: SeedResult, user: 
   if (table.owner && owner != null) {
     const existing = await db.query<Row>(
       `select ${textColumns(table)} from ${tableSql(table.name)} where ${ident(table.owner.column)}::text = ${literal(owner)} limit 1`)
-    if (existing.rows[0]) return existing.rows[0]
+    if (existing.rows[0]) {
+      if (user === USER_B) done.automatic.add(table.name)
+      return existing.rows[0]
+    }
   }
   try {
     return (await insertRow(db, table, done, user, user === USER_A ? 1 : 2)).row

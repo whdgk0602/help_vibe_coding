@@ -15,6 +15,8 @@ export function buildFix(table: TableInfo, findings: Finding[], attacks: AttackR
   if (!owner) return { guidance: '행의 소유자를 나타내는 컬럼을 찾지 못했습니다. 소유자 컬럼을 정한 뒤 정책에 조건을 넣으세요.' }
   if (owner.source === 'name')
     return { guidance: `이름만 보고 ${owner.column} 컬럼을 소유자로 추측했습니다. 맞다면 auth.users를 참조하는 외래 키를 추가하고 다시 점검하세요.` }
+  if (owner.others)
+    return { guidance: `${owner.column} 컬럼을 소유자로 추측했지만 ${owner.others.join(', ')} 컬럼의 회원도 이 데이터를 써야 할 수 있습니다. 누가 접근해야 하는지 정한 뒤 정책에 조건을 넣으세요.` }
 
   const reproduced = new Set(findings
     .filter((f) => f.status === 'reproduced' && f.id.endsWith(`:${table.name}`))

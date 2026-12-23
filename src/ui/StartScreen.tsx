@@ -4,10 +4,10 @@ import { type PersonRow, PerspectiveSwitch, PerspectiveTable } from './Perspecti
 import styles from './StartScreen.module.css'
 
 const PEOPLE: PersonRow[] = [
-  { key: 'minji', owner: 'userA', who: '민지', cells: ['010-0000-1234'] },
-  { key: 'junho', owner: 'userB', who: '준호', cells: ['010-0000-5678'] },
+  { key: 'minji', owner: 'userA', who: '민지' },
+  { key: 'junho', owner: 'userB', who: '준호' },
 ]
-const EVERYONE = new Set(PEOPLE.map((person) => person.key))
+const EVERYONE = new Map([['minji', { 연락처: '010-0000-1234' }], ['junho', { 연락처: '010-0000-5678' }]])
 
 export function StartScreen({ error, onStart }: { error?: string; onStart: () => void }) {
   const [viewer, setViewer] = useState<Actor>('anon')

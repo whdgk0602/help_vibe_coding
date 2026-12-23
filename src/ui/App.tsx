@@ -15,6 +15,10 @@ const createWorker = () => new Worker(new URL('../workers/db.worker.ts', import.
 const isCancelled = (error: unknown) => error instanceof EngineError && error.kind === 'cancelled'
 const selectedFromUrl = () => decodeURIComponent(location.hash.slice(1))
 
+const clearHash = () => {
+  if (location.hash) history.replaceState(null, '', location.pathname)
+}
+
 export function App() {
   const [state, dispatch] = useReducer(reducer, { screen: 'start' })
   /** 테이블별로 사용자가 고친 수정 SQL */
@@ -32,7 +36,7 @@ export function App() {
 
   // 상세 화면은 주소의 #뒤와 맞춘다. 결과는 메모리에만 있으므로 새로 열면 시작 화면이다.
   useEffect(() => {
-    if (location.hash) history.replaceState(null, '', location.pathname)
+    clearHash()
     const sync = () => {
       const id = selectedFromUrl()
       dispatch(id ? { type: 'opened', id } : { type: 'closed' })
@@ -61,6 +65,7 @@ export function App() {
   }, [])
 
   const start = () => {
+    clearHash()
     setDrafts({})
     dispatch({ type: 'started', project: marketExample })
     void run(marketExample, [])
@@ -69,17 +74,19 @@ export function App() {
   const togglePublic = (current: ResultState, table: string) => {
     const publicTables = current.publicTables.includes(table)
       ? current.publicTables.filter((t) => t !== table) : [...current.publicTables, table]
+    // 공개 여부가 바뀌면 이전 수정안은 의도와 맞지 않는다.
+    setDrafts(({ [table]: _old, ...others }) => others)
     dispatch({ type: 'publicToggled', table })
     void run(current.project, publicTables)
   }
 
   const verify = async (current: ResultState, table: string, fixSql: string) => {
-    dispatch({ type: 'verified', table, verification: { status: 'running' } })
+    dispatch({ type: 'verified', table, verification: { status: 'running', sql: fixSql } })
     try {
       const result = await engine.current!.verify(current.project.files, table, fixSql, current.scan)
-      dispatch({ type: 'verified', table, verification: { status: 'done', result } })
+      dispatch({ type: 'verified', table, verification: { status: 'done', sql: fixSql, result } })
     } catch (error) {
-      if (!isCancelled(error)) dispatch({ type: 'verified', table, verification: { status: 'error', message: errorMessage(error) } })
+      if (!isCancelled(error)) dispatch({ type: 'verified', table, verification: { status: 'error', sql: fixSql, message: errorMessage(error) } })
     }
   }
 

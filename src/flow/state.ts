@@ -8,9 +8,9 @@ export interface Project {
 }
 
 export type Verification =
-  | { status: 'running' }
-  | { status: 'done'; result: VerifyResult }
-  | { status: 'error'; message: string }
+  | { status: 'running'; sql: string }
+  | { status: 'done'; sql: string; result: VerifyResult }
+  | { status: 'error'; sql: string; message: string }
 
 export interface ResultState {
   screen: 'result'
@@ -81,6 +81,11 @@ export function reducer(state: State, action: Action): State {
     default:
       return state
   }
+}
+
+/** 화면에 있는 SQL을 검증한 결과만 돌려준다. */
+export function verificationOf(all: Record<string, Verification>, table: string, sql: string | undefined): Verification | undefined {
+  return all[table]?.sql === sql ? all[table] : undefined
 }
 
 export function counts(scan: ScanResult) {
