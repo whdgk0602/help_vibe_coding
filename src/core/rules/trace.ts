@@ -2,8 +2,8 @@ import { children, type Module, nameOf, type Node, walk } from '../project/modul
 import { hasSecret } from './secrets'
 
 export interface TraceEvent {
-  /** auth: 로그인이나 서명 확인. session: getSession()만 확인. unknown: 읽지 못한 파일로 이어짐 */
-  kind: 'auth' | 'session' | 'read' | 'write' | 'unknown'
+  /** client: Supabase 클라이언트를 만듦. auth: 로그인이나 서명 확인. session: getSession()만 확인. unknown: 읽지 못한 파일로 이어짐 */
+  kind: 'client' | 'auth' | 'session' | 'read' | 'write' | 'unknown'
   module: Module
   node: Node
   /** 확인에 실패하면 스스로 멈추는지 */
@@ -213,7 +213,11 @@ class Unit {
     if (!found || found === 'unknown' || !isFunction(found.node)) return undefined
     // 객체를 만들어 돌려주는 함수
     let made: Binding | undefined
-    walk(found.node, (n) => { if (!made && n.type === 'NewExpression') made = next(n, found.module, new Map()) })
+    walk(found.node, (n) => {
+      if (n.type === 'ThrowStatement') return false
+      if (!made && n.type === 'NewExpression') made = next(n, found.module, new Map())
+      return undefined
+    })
     walk(found.node, (n) => {
       const returned = n.type === 'ReturnStatement' ? n.argument : n === found.node && n.body.type !== 'BlockStatement' ? n.body : undefined
       if (!made && returned && contains(returned, isCall)) made = next(returned, found.module, new Map())
@@ -303,6 +307,7 @@ class Unit {
     if (callee.type === 'Identifier') {
       const { name } = callee
       const source = this.module.imported.get(name)?.ref.source ?? ''
+      if (/^create(Server|Admin)?Client$/.test(name)) return 'client'
       if (/^(getServerSession|constructEvent|timingSafeEqual|jwtVerify)$/.test(name)) return 'auth'
       if (/^(auth|currentUser|getAuth)$/.test(name) && /clerk|next-auth|(^|\/)auth(\.\w+)?$/.test(source)) return 'auth'
       if (name === 'getToken' && source.startsWith('next-auth')) return 'auth'

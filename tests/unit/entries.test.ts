@@ -62,6 +62,13 @@ describe('위험한 동작', () => {
     }
   })
 
+  test('관리자 클라이언트를 만들어 넘기기만 해도 알린다', () => {
+    const files = (body: string) => route(`${body} await publish({ store: createClient(url, process.env.SUPABASE_SERVICE_ROLE_KEY) })`)
+    expect(summary(files(''))).toEqual(FLAGGED)
+    expect(summary(files(USER))).toEqual(PASSED)
+    expect(summary(route('return Response.json({ ready: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY) })'))).toEqual(PASSED)
+  })
+
   test('호출하는 프로젝트 함수를 따라간다', () => {
     const files = (body: string) => ({
       'app/api/a/route.ts': `import { save } from '@/lib/a'; import * as posts from '@/lib/b'; import { service } from '@/lib/c'; export async function POST() { ${body}; [save, posts, service] }`,
@@ -78,7 +85,7 @@ describe('위험한 동작', () => {
       'lib/notes.ts': `import { Base } from './base'; export class Notes extends Base { constructor(private db) { super() }
         async list() { return this.db.from('a').select() } async add() { ${WRITE} } async addMine() { await this.me(); await this.add() } static async wipe() { ${WRITE} } }
         export const notes = new Notes(client); let cached; export function getNotes() { cached ??= new Notes(client); return cached }
-        const make = (c) => { return new Notes(c) }; export function getStore() { const env = read(); return make(env) }`,
+        const make = (c) => { return new Notes(c) }; class Missing extends Error {} export function getStore() { const env = read(); if (!env) throw new Missing(); return make(env) }`,
     }
     const using = (body: string) => summary({ 'app/api/a/route.ts': `import { Notes, notes, getNotes, getStore } from '@/lib/notes'; export async function POST() { ${body} }`, ...service })
     test.each(['await notes.add()', 'const n = new Notes(client); await n.add()', 'await getNotes().add()', 'await getStore().add()', 'const n = getNotes(); await n.add()', 'await Notes.wipe()'])('부른 메서드를 본다: %s', (body) =>

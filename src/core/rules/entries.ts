@@ -71,7 +71,9 @@ function judgeEntry(entry: Entry, tracer: Tracer, hasProxyCheck: (path: string) 
   const { file, name } = entry
   const { events, admin } = tracer.trace(entry)
   const isRisky = ({ kind }: TraceEvent) => kind === 'write' || (admin && kind === 'read')
-  const risk = events.findIndex((e) => isRisky(e) || e.kind === 'unknown')
+  let risk = events.findIndex((e) => isRisky(e) || e.kind === 'unknown')
+  // 관리자 클라이언트를 만들어 다른 곳에 넘기면 무엇을 하는지 끝까지 따라가지 못할 수 있다.
+  if (risk < 0 && admin && !events.some((e) => e.kind === 'auth')) risk = events.findIndex((e) => e.kind === 'client')
   const event = events[risk]
   if (!event || events.slice(0, risk).some((e) => e.kind === 'auth')) return undefined
 
@@ -92,7 +94,7 @@ function judgeEntry(entry: Entry, tracer: Tracer, hasProxyCheck: (path: string) 
     ...base, status: 'needs_review', severity: inProxy ? 'low' : 'medium',
     title: sessionOnly ? `${name}이(가) 믿을 수 없는 방법으로 로그인을 확인합니다` : `${name}에서 로그인 확인을 찾지 못했습니다`,
     impact: `${sessionOnly ? 'getSession()은 쿠키의 내용을 그대로 돌려주므로 서버에서는 믿을 수 없습니다. ' : '로그인하지 않은 사람도 이 코드를 부를 수 있습니다. '}`
-      + `${admin ? '관리자 권한으로 접속하는 코드라 RLS를 우회하므로 이 확인이 유일한 방어입니다.' : '일반 권한으로 접속하는 코드라면 RLS가 올바르면 막힐 수 있습니다.'}${where}`,
+      + `${admin ? '관리자 키를 쓰는 코드입니다. 관리자 접속은 RLS를 우회하므로 이 확인이 유일한 방어입니다.' : '일반 권한으로 접속하는 코드라면 RLS가 올바르면 막힐 수 있습니다.'}${where}`,
     fix: {
       guidance: `데이터를 다루기 전에 supabase.auth.getClaims()나 getUser()로 로그인한 회원인지 확인하고, 아니면 바로 끝내세요. 웹훅이라면 서명을 확인하세요.${
         inProxy ? ' proxy에서 확인하고 있지만, 빠지는 경로가 생길 수 있으니 진입점 안에서도 확인하세요.' : ''} 누구나 써도 되는 기능이라면 그대로 두어도 됩니다.`,
