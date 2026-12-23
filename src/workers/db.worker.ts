@@ -8,8 +8,21 @@ let loaded = false
 /** 첫 DB가 뜨지 않으면 분석 도구를 내려받지 못했거나 브라우저가 지원하지 않는 것이다. */
 async function load() {
   if (loaded) return
-  await (await createDb('legacy')).close()
-  loaded = true
+  // PGlite는 WASM을 받지 못하면 실패를 알리지 않고 멈추므로, 처리되지 않은 오류를 직접 잡는다.
+  let onFailure!: (event: PromiseRejectionEvent) => void
+  const failure = new Promise<never>((_, reject) => {
+    onFailure = (event) => {
+      event.preventDefault()
+      reject(event.reason)
+    }
+    addEventListener('unhandledrejection', onFailure)
+  })
+  try {
+    await (await Promise.race([createDb('legacy'), failure])).close()
+    loaded = true
+  } finally {
+    removeEventListener('unhandledrejection', onFailure)
+  }
 }
 
 async function handle(request: EngineRequest) {

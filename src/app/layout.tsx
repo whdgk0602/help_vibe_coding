@@ -1,6 +1,12 @@
+import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css'
+import './globals.css'
+import type { Metadata } from 'next'
 import type { ReactNode } from 'react'
 
-export const metadata = { title: '뚫어봄' }
+export const metadata: Metadata = {
+  title: '뚫어봄',
+  description: 'Supabase로 만든 앱의 데이터를 다른 회원이 볼 수 있는지 브라우저 안에서 직접 시험합니다.',
+}
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (

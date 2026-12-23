@@ -1,0 +1,33 @@
+.screen { display: grid; grid-template-columns: minmax(0, 1fr); gap: 36px; }
+.head { display: grid; gap: 14px; justify-items: start; }
+.status { display: flex; flex-wrap: wrap; gap: 4px 20px; color: var(--quiet); }
+.lead { max-width: 65ch; font-size: 18px; }
+.quiet { max-width: 75ch; color: var(--quiet); }
+.section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 24px; border-radius: 14px; background: var(--surface); }
+.panel > fieldset { justify-self: start; }
+.compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; }
+.pending { display: grid; align-content: center; padding: 24px; border: 1px dashed var(--line); border-radius: 8px; color: var(--quiet); }
+.check { display: flex; gap: 10px; align-items: center; min-height: 44px; font-weight: 600; }
+.check input { width: 20px; height: 20px; accent-color: var(--action); }
+
+.attempts { width: 100%; border-collapse: collapse; }
+.attempts caption { padding-bottom: 8px; text-align: left; font-weight: 700; }
+.attempts th, .attempts td { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: left; }
+.attempts thead th { color: var(--quiet); font-size: 14px; font-weight: 600; }
+.bad { color: var(--breach); font-weight: 700; }
+.good { color: var(--held); font-weight: 600; }
+
+.code { margin: 0; padding: 16px 18px; border-radius: 10px; background: #dfe6f1; font: 14px/1.6 var(--mono); white-space: pre-wrap; }
+.editor { width: 100%; min-height: 260px; padding: 16px 18px; border: 1px solid var(--quiet); border-radius: 10px; background: var(--surface); font: 14px/1.6 var(--mono); resize: vertical; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.outcome { display: grid; gap: 8px; min-height: 1px; }
+.fixed, .notFixed { padding: 16px 20px; border-radius: 10px; }
+.fixed { background: var(--held-wash); color: var(--held); }
+.notFixed { background: var(--breach-wash); color: var(--breach); }
+.fixed strong, .notFixed strong { font-size: 18px; }
+.notFixed ul { padding-left: 20px; color: var(--ink); }
+@media (max-width: 860px) {
+  .compare { grid-template-columns: minmax(0, 1fr); }
+  .panel { padding: 16px; }
+}

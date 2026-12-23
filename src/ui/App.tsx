@@ -1,0 +1,116 @@
+'use client'
+
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { marketExample } from '../examples/market'
+import { EngineClient } from '../flow/engine-client'
+import { EngineError } from '../flow/protocol'
+import { errorMessage, type Project, reducer, type ResultState } from '../flow/state'
+import styles from './App.module.css'
+import { DetailScreen } from './DetailScreen'
+import { ProgressScreen } from './ProgressScreen'
+import { ResultScreen } from './ResultScreen'
+import { StartScreen } from './StartScreen'
+
+const createWorker = () => new Worker(new URL('../workers/db.worker.ts', import.meta.url), { type: 'module' })
+const isCancelled = (error: unknown) => error instanceof EngineError && error.kind === 'cancelled'
+const selectedFromUrl = () => decodeURIComponent(location.hash.slice(1))
+
+export function App() {
+  const [state, dispatch] = useReducer(reducer, { screen: 'start' })
+  /** 테이블별로 사용자가 고친 수정 SQL */
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const engine = useRef<EngineClient | null>(null)
+  const main = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    const client = new EngineClient(createWorker)
+    engine.current = client
+    // 읽는 동안 DB를 준비해 둔다. 실패하면 버튼을 눌렀을 때 다시 시도하고 알린다.
+    client.warm().catch(() => {})
+    return () => client.dispose()
+  }, [])
+
+  // 상세 화면은 주소의 #뒤와 맞춘다. 결과는 메모리에만 있으므로 새로 열면 시작 화면이다.
+  useEffect(() => {
+    if (location.hash) history.replaceState(null, '', location.pathname)
+    const sync = () => {
+      const id = selectedFromUrl()
+      dispatch(id ? { type: 'opened', id } : { type: 'closed' })
+    }
+    window.addEventListener('hashchange', sync)
+    return () => window.removeEventListener('hashchange', sync)
+  }, [])
+
+  const finding = state.screen === 'result' ? state.scan.findings.find((f) => f.id === state.selected) : undefined
+  const view = finding ? `detail:${finding.id}` : state.screen
+  const previousView = useRef(view)
+  useEffect(() => {
+    if (previousView.current === view) return
+    previousView.current = view
+    window.scrollTo(0, 0)
+    main.current?.querySelector('h1')?.focus({ preventScroll: true })
+  }, [view])
+
+  const run = useCallback(async (project: Project, publicTables: string[]) => {
+    try {
+      const scan = await engine.current!.scan(project.files, publicTables, (step) => dispatch({ type: 'progressed', step }))
+      dispatch({ type: 'scanned', scan })
+    } catch (error) {
+      if (!isCancelled(error)) dispatch({ type: 'failed', message: errorMessage(error) })
+    }
+  }, [])
+
+  const start = () => {
+    setDrafts({})
+    dispatch({ type: 'started', project: marketExample })
+    void run(marketExample, [])
+  }
+
+  const togglePublic = (current: ResultState, table: string) => {
+    const publicTables = current.publicTables.includes(table)
+      ? current.publicTables.filter((t) => t !== table) : [...current.publicTables, table]
+    dispatch({ type: 'publicToggled', table })
+    void run(current.project, publicTables)
+  }
+
+  const verify = async (current: ResultState, table: string, fixSql: string) => {
+    dispatch({ type: 'verified', table, verification: { status: 'running' } })
+    try {
+      const result = await engine.current!.verify(current.project.files, table, fixSql, current.scan)
+      dispatch({ type: 'verified', table, verification: { status: 'done', result } })
+    } catch (error) {
+      if (!isCancelled(error)) dispatch({ type: 'verified', table, verification: { status: 'error', message: errorMessage(error) } })
+    }
+  }
+
+  const restart = () => {
+    engine.current!.cancel()
+    engine.current!.warm().catch(() => {})
+    dispatch({ type: 'restarted' })
+  }
+
+  return (
+    <div className={styles.page}>
+      <header className={styles.brand}>뚫어봄</header>
+      <main ref={main}>
+        {state.screen === 'start' && <StartScreen error={state.error} onStart={start} />}
+        {state.screen === 'progress' && (
+          <ProgressScreen project={state.project} step={state.step} onCancel={() => {
+            engine.current!.cancel()
+            dispatch({ type: 'cancelled' })
+          }} />
+        )}
+        {state.screen === 'result' && !finding && <ResultScreen state={state} onRestart={restart} />}
+        {state.screen === 'result' && finding && (
+          <DetailScreen key={finding.id} finding={finding} state={state} drafts={drafts}
+            onEdit={(table, sql) => {
+              setDrafts((all) => ({ ...all, [table]: sql }))
+              dispatch({ type: 'verified', table, verification: null })
+            }}
+            onVerify={(table, sql) => void verify(state, table, sql)}
+            onTogglePublic={(table) => togglePublic(state, table)} />
+        )}
+      </main>
+    </div>
+  )
+}

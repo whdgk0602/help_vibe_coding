@@ -1,0 +1,6 @@
+.page { max-width: 1080px; margin: 0 auto; padding: 24px 24px 64px; }
+.brand { margin-bottom: 40px; font-size: 18px; font-weight: 700; }
+@media (max-width: 640px) {
+  .page { padding: 16px 16px 48px; }
+  .brand { margin-bottom: 24px; }
+}

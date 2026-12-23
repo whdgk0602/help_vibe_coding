@@ -1,0 +1,25 @@
+.switch { display: inline-flex; margin: 0; padding: 4px; border: 0; border-radius: 10px; background: #dbe2ee; }
+.switch legend { padding: 0 0 8px; font-weight: 600; }
+.switch label { position: relative; }
+.switch input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.switch span { display: block; padding: 6px 16px; border-radius: 7px; font-weight: 600; }
+.switch input:checked + span { background: var(--ink); color: #fff; }
+.switch input:focus-visible + span { outline: 3px solid var(--action); outline-offset: 2px; }
+
+.scroll { overflow-x: auto; }
+.table { width: 100%; border-collapse: collapse; background: var(--surface); font-variant-numeric: tabular-nums; }
+.table caption { padding-bottom: 8px; text-align: left; font-weight: 700; }
+.table th, .table td { height: 48px; padding: 8px 14px; border-bottom: 1px solid var(--line); text-align: left; }
+.table thead th { height: auto; color: var(--quiet); font-size: 14px; font-weight: 600; }
+.table tbody th { font-weight: 600; white-space: nowrap; }
+.exposed { background: var(--breach-wash); }
+.exposed td:last-child { color: var(--breach); font-weight: 700; }
+.own td:last-child { color: var(--held); font-weight: 600; }
+.hidden td { color: var(--quiet); }
+
+.cell { position: relative; display: inline-block; min-width: 4.5em; }
+.cover { position: absolute; inset: 2px -4px; border-radius: 3px; background: var(--ink); transform: scaleX(1); transform-origin: left; }
+.animate .cover { animation: cover 500ms ease-out both; }
+@keyframes cover { from { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .animate .cover { animation: none; } }
+@media (max-width: 640px) { .table th, .table td { padding: 8px 10px; font-size: 14px; } .switch span { padding: 6px 12px; } }
