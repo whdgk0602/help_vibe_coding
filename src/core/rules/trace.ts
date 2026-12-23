@@ -87,6 +87,19 @@ export class Tracer {
     return trace
   }
 
+  private evaluating = false
+
+  /** 인자의 값을 알 때 함수의 결과. isCtx(value)처럼 받은 값을 판별하는 함수에 쓴다. */
+  evaluate({ module, node }: Binding, args: Value[]): Outcome | undefined {
+    if (this.evaluating) return undefined
+    this.evaluating = true
+    try {
+      return new Unit(this, module, node, emptyTrace()).runWith(args)
+    } finally {
+      this.evaluating = false
+    }
+  }
+
   /** ZIP에 없는 프로젝트 파일에서 가져온 이름인지 */
   isMissing(module: Module, name: string): boolean {
     return module.imported.get(name)?.ref.missing === true
@@ -327,6 +340,10 @@ class Unit {
     Object.assign(this.result, { after, dead, returns: value })
   }
 
+  runWith(args: Value[]): Outcome {
+    return this.runFunction(this.root, [], args)
+  }
+
   /** 함수의 본문을 지금 상태에서 실행한다. 바깥 상태는 바뀌지 않는다. */
   private runFunction(fn: Node, parents: Node[], args: (Value | undefined)[] = []): Outcome {
     const known = args.length === 0 ? this.outcomes.get(fn)?.get(this.state.guarded) : undefined
@@ -425,6 +442,7 @@ class Unit {
           if (/^[A-Z][A-Z0-9_]*$/.test(node.value) && ADMIN_KEY.test(node.value) && parents.at(-1) && isCall(parents.at(-1)!)) this.result.admin = true
         }
         if (node.type === 'TemplateElement') return NONE
+        if (node.type === 'StringLiteral') return { ...(node.value ? TRUTHY : EMPTY), texts: [node.value] }
         return node.type === 'BooleanLiteral' ? (node.value ? TRUE : FALSE) : node.value ? TRUTHY : EMPTY
       case 'Identifier': case 'JSXIdentifier':
         return node.type === 'JSXIdentifier' || isReference(node, parents.at(-1)) ? this.visitName(node, parents) : NONE
@@ -700,9 +718,11 @@ class Unit {
       const trace = this.include(target, node, parents, true)
       passed = trace.passed
       value = trace.returns
+      const judged = !trace.after && !trace.dead && values.some((v) => provesLogin(v) || v.props) ? this.tracer.evaluate(target, values) : undefined
+      if (judged) value = judged.value
       const isAwaited = parents.at(-1)?.type === 'AwaitExpression'
       if (trace.dead && (!target.node.async || isAwaited)) this.state.dead = true
-      if (trace.after) {
+      if (trace.after || judged?.after) {
         value = { ...SAFE, ...(target.node.async && { gate: true }) }
         if (!target.node.async) this.guard()
       }

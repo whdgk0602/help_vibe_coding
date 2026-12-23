@@ -9,6 +9,8 @@ export interface Value {
   /** 로그인과 관계없이 정해진 값 */
   fixed?: boolean
   bool?: boolean
+  /** 확인되지 않았을 때 가질 수 있는 글자 */
+  texts?: string[]
   /** 확인되지 않았을 때는 언제나 new로 만든 객체나 응답이다 */
   made?: boolean
   props?: Map<string, Value>
@@ -51,9 +53,10 @@ export function member(value: Value, name: string | undefined): Value {
 export function either(a: Value, b: Value): Value {
   if (a === b) return a
   const both = (key: 'fixed' | 'bool' | 'made') => (isSafe(a) || a[key]) && (isSafe(b) || b[key]) ? { [key]: true } : {}
+  const texts = isSafe(a) ? b.texts : isSafe(b) ? a.texts : a.texts && b.texts && [...a.texts, ...b.texts]
   const names = new Set([...(a.props?.keys() ?? []), ...(b.props?.keys() ?? [])])
   return {
-    t: a.t && b.t, f: a.f && b.f, ...both('fixed'), ...both('bool'), ...both('made'),
+    t: a.t && b.t, f: a.f && b.f, ...both('fixed'), ...both('bool'), ...both('made'), ...(texts && { texts }),
     ...(names.size > 0 && { props: new Map([...names].map((name) => [name, either(member(a, name), member(b, name))])) }),
     ...(a.gate && b.gate && { gate: true }), ...(a.wraps && b.wraps && { wraps: true }),
   }
@@ -68,6 +71,8 @@ export const or = (a: Value, b: Value): Value => ({ ...either(a, a.f ? SAFE : b)
 
 /** a === b. literal은 비교하는 상수 */
 export function equals(a: Value, b: Value, literal?: { value: unknown }): Value {
+  if (typeof literal?.value === 'string' && a.texts)
+    return { t: !a.texts.includes(literal.value), f: a.texts.every((text) => text === literal.value), bool: true }
   if (!literal) return { t: provesLogin(a) || provesLogin(b), f: false, bool: true }
   if (literal.value === null || literal.value === undefined) return { t: a.f, f: a.t, bool: true }
   if (!literal.value) return { t: a.f, f: a.t && a.bool === true, bool: true }

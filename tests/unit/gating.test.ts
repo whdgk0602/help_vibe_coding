@@ -42,6 +42,19 @@ describe('확인해도 막지 않으면 통과가 아니다', () => {
     expect(post(`const r = await ctx(); if ('x') {} ${DELETE}`, helper(`${GET} if (!user) return { error: 'x' }; return { user }`), head)).toEqual(['needs_review'])
   })
 
+  describe('결과를 글자나 판별 함수로 구분하는 도우미', () => {
+    const helper = { 'lib/ctx.ts': `const fail = (message) => ({ status: 'error', message });
+      export async function ctx() { ${GET} if (offline) return { kind: 'failed' }; if (!user) return { kind: 'signed-out' }; return { kind: 'ok', user } }
+      export async function authorize() { ${GET} if (!user) return fail('x'); return { client: 1, user } }
+      export const isCtx = (value) => 'client' in value; export const isError = (value) => 'status' in value; export const isAny = (value) => 'message' in value || 'client' in value
+      export function mustHave(value) { if (!value) throw new Error() } export function look(value) { if (!value) console.log(value) }` }
+    const using = (body: string) => post(`${body} ${DELETE}`, helper, `import { ctx, authorize, isCtx, isError, isAny, mustHave, look } from '@/lib/ctx';`)
+    test.each([`const r = await ctx(); if (r.kind !== 'ok') return;`, 'const c = await authorize(); if (!isCtx(c)) return c;', 'const c = await authorize(); if (isError(c)) return c;', `${GET} mustHave(user);`])('막음: %s', (body) =>
+      expect(using(body)).toEqual(['passed']))
+    test.each([`const r = await ctx(); if (r.kind === 'failed') return;`, `const r = await ctx(); if (r.kind !== 'signed-out') return;`, 'const c = await authorize(); if (!isAny(c)) return c;', `${GET} look(user);`])('막지 않음: %s', (body) =>
+      expect(using(body)).toEqual(['needs_review']))
+  })
+
   test('확인은 있지만 막는지 알 수 없다고 구분해 알린다', () =>
     expect(run(route(`${GET} console.log(user); ${DELETE}`))[0]!.title).toBe('POST의 로그인 확인이 막아 주는지 알 수 없습니다'))
 })
