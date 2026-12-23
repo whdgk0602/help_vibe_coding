@@ -1,0 +1,236 @@
+import type { PGlite } from '@electric-sql/pglite'
+import type { Catalog, Check, Column, TableInfo } from './catalog'
+import { sensitiveLabel } from './catalog'
+import { ident, literal, tableSql } from './sql'
+import { USER_A, USER_B } from './types'
+
+/** 값은 모두 텍스트. PostgreSQL이 컬럼 타입으로 변환한다. */
+export type Row = Record<string, string | null>
+
+export interface SeedTable {
+  rowA: Row
+  rowB: Row
+  /** A 명의로 새로 추가할 수 있음이 확인된 값. 기본값에 맡기는 컬럼은 빠져 있다. */
+  insertAsA: Row
+}
+
+export interface SeedResult {
+  tables: Map<string, SeedTable>
+  /** 테이블 → 실패 이유 */
+  failed: Map<string, string>
+}
+
+const MAX_ATTEMPTS = 10
+
+/** 사용자 A와 B를 만들고 테이블마다 각자의 행을 하나씩 준비한다. */
+export async function seed(db: PGlite, catalog: Catalog): Promise<SeedResult> {
+  await createUsers(db)
+  const result: SeedResult = { tables: new Map(), failed: new Map() }
+  for (const table of sortByDependency(catalog.tables)) {
+    try {
+      const rowA = await prepareRow(db, table, result, USER_A)
+      const rowB = await prepareRow(db, table, result, USER_B)
+      result.tables.set(table.name, { rowA, rowB, insertAsA: {} })
+      const probe = await insertRow(db, table, result, USER_A, 3, replaceOwnerRow(table))
+      result.tables.set(table.name, { rowA, rowB, insertAsA: probe.input })
+    } catch (error) {
+      result.tables.delete(table.name)
+      result.failed.set(table.name, (error as Error).message)
+    }
+  }
+  return result
+}
+
+/**
+ * 1인 1행 테이블이면 A의 기존 행을 지우는 SQL. 지우지 않으면 정책이 열려 있어도 중복 키 오류가 난다.
+ * 관리자 권한으로, 롤백할 트랜잭션 안에서만 실행한다.
+ */
+export function replaceOwnerRow(table: TableInfo): string | undefined {
+  const owner = table.owner?.column
+  if (!owner || ![table.primaryKey, ...table.uniques].some((key) => key.includes(owner))) return undefined
+  return `set local session_replication_role = replica;
+    delete from ${tableSql(table.name)} where ${ident(owner)} = ${literal(USER_A)};
+    set local session_replication_role = origin;`
+}
+
+async function createUsers(db: PGlite) {
+  const user = (id: string, key: string, n: number) => {
+    const meta = { name: `test-${key}`, full_name: `test-${key}`, username: `test_${key}`, user_name: `test_${key}` }
+    return `(${literal(id)}, '${key}@example.test', '010-0000-000${n}', ${literal(JSON.stringify(meta))})`
+  }
+  const sql = `insert into auth.users(id, email, phone, raw_user_meta_data) values ${user(USER_A, 'a', 1)}, ${user(USER_B, 'b', 2)}
+    on conflict (id) do nothing;`
+  try {
+    await db.exec(sql)
+  } catch {
+    // 가입 트리거가 실패하는 프로젝트. 트리거 없이 사용자만 만든다.
+    await db.exec(`begin; set local session_replication_role = replica; ${sql} commit;`)
+  }
+}
+
+function sortByDependency(tables: TableInfo[]): TableInfo[] {
+  const byName = new Map(tables.map((table) => [table.name, table]))
+  const sorted = new Set<TableInfo>()
+  const visit = (table: TableInfo, path: Set<TableInfo>) => {
+    if (sorted.has(table) || path.has(table)) return
+    path.add(table)
+    // 필수 외래 키를 먼저 따라가야 순환에서 비워 둘 수 있는 쪽이 뒤로 밀린다.
+    for (const required of [true, false])
+      for (const column of table.columns) {
+        const parent = column.fk && column.notNull === required ? byName.get(column.fk.table) : undefined
+        if (parent && (required || !dependsOn(parent, table, byName))) visit(parent, path)
+      }
+    path.delete(table)
+    sorted.add(table)
+  }
+  for (const table of tables) visit(table, new Set())
+  return [...sorted]
+}
+
+function dependsOn(from: TableInfo, target: TableInfo, byName: Map<string, TableInfo>, seen = new Set<TableInfo>()): boolean {
+  if (from === target) return true
+  if (seen.has(from)) return false
+  seen.add(from)
+  return from.columns.some((column) => {
+    const parent = column.fk && column.notNull ? byName.get(column.fk.table) : undefined
+    return parent ? dependsOn(parent, target, byName, seen) : false
+  })
+}
+
+async function prepareRow(db: PGlite, table: TableInfo, done: SeedResult, user: string): Promise<Row> {
+  if (table.owner) {
+    const existing = await db.query<Row>(
+      `select ${textColumns(table)} from ${tableSql(table.name)} where ${ident(table.owner.column)}::text = ${literal(user)} limit 1`)
+    if (existing.rows[0]) return existing.rows[0]
+  }
+  return (await insertRow(db, table, done, user, user === USER_A ? 1 : 2)).row
+}
+
+const textColumns = (table: TableInfo) =>
+  table.columns.map((column) => `${ident(column.name)}::text as ${ident(column.name)}`).join(', ')
+
+/** 값을 바꿔 가며 INSERT한다. setup이 있으면(undefined 포함) 시험만 하고 롤백한다. */
+async function insertRow(
+  db: PGlite, table: TableInfo, done: SeedResult, user: string, n: number, ...probe: [setup?: string]
+): Promise<{ row: Row; input: Row }> {
+  const isProbe = probe.length > 0
+  let lastError = ''
+  for (const onlyRequired of [false, true]) {
+    const variants = new Map<string, number>()
+    let serial = n
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const input = buildInput(table, done, user, serial, variants, onlyRequired)
+      const names = Object.keys(input)
+      const target = names.length === 0 ? 'default values'
+        : `(${names.map(ident).join(', ')}) values (${names.map((name) => sqlValue(input[name]!)).join(', ')})`
+      await db.exec('begin')
+      try {
+        if (probe[0]) await db.exec(probe[0])
+        const inserted = await db.query<Row>(`insert into ${tableSql(table.name)} ${target} returning ${textColumns(table)}`)
+        const row = inserted.rows[0]
+        if (!row) throw new Error('트리거가 행 추가를 취소했습니다')
+        await db.exec(isProbe ? 'rollback' : 'commit')
+        return { row, input }
+      } catch (error) {
+        await db.exec('rollback')
+        const e = error as { code?: string; message: string; constraint?: string }
+        lastError = e.message
+        if (e.code === '23505') serial += 10
+        else if (e.code === '23514') {
+          const check = table.checks.find(({ name }) => name === e.constraint)?.definition ?? ''
+          const failed = table.columns.filter((column) => mentions(check, column.name))
+          for (const { name } of failed.length > 0 ? failed : table.columns) variants.set(name, (variants.get(name) ?? 0) + 1)
+        } else break
+      }
+    }
+  }
+  throw new Error(lastError)
+}
+
+const sqlValue = (value: string | null) => (value === null ? 'null' : literal(value))
+
+function mentions(check: string, column: string): boolean {
+  return new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegex(column)}(?![\\p{L}\\p{N}_])`, 'u').test(check)
+}
+
+const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+function buildInput(
+  table: TableInfo, done: SeedResult, user: string, n: number, variants: Map<string, number>, onlyRequired: boolean,
+): Row {
+  const input: Row = {}
+  for (const column of table.columns) {
+    if (column.generated) continue
+    if (column.name === table.owner?.column) {
+      input[column.name] = user
+      continue
+    }
+    if (column.hasDefault) continue
+    const required = column.notNull || table.primaryKey.includes(column.name)
+    if (onlyRequired && !required && !sensitiveLabel(column.name)) continue
+    if (column.fk) {
+      const value = parentValue(column, done, user)
+      if (value !== undefined) input[column.name] = value
+      else if (required) throw new Error(`참조하는 테이블 ${column.fk.table}에 테스트 데이터를 만들지 못했습니다`)
+      continue
+    }
+    const candidates = [...allowedValues(table.checks, column.name), ...valuesFor(column, n)]
+    if (candidates.length > 0) input[column.name] = candidates[(variants.get(column.name) ?? 0) % candidates.length]!
+    else if (required) throw new Error(`${column.name} 컬럼의 타입(${column.type})을 지원하지 않습니다`)
+  }
+  return input
+}
+
+function parentValue(column: Column, done: SeedResult, user: string): string | null | undefined {
+  const { table, column: target } = column.fk!
+  if (table === 'auth.users') return target === 'id' ? user : undefined
+  const parent = done.tables.get(table)
+  return parent && (user === USER_A ? parent.rowA : parent.rowB)[target]
+}
+
+/** CHECK (x IN (...))와 x = 'a' OR x = 'b'에서 허용된 값을 꺼낸다. */
+function allowedValues(checks: Check[], column: string): string[] {
+  const name = `(?:"${escapeRegex(column)}"|(?<![\\w"])${escapeRegex(column)})\\)?(?:::[a-z ]+)?`
+  const values: string[] = []
+  for (const { definition: check } of checks) {
+    const list = new RegExp(`${name}\\s*=\\s*ANY\\s*\\(+ARRAY\\[(.*?)\\]`, 's').exec(check)?.[1]
+    if (list) for (const match of list.matchAll(/'((?:[^']|'')*)'|(-?\d+(?:\.\d+)?)/g)) values.push(match[1] ?? match[2]!)
+    for (const match of check.matchAll(new RegExp(`${name}\\s*=\\s*'((?:[^']|'')*)'`, 'g'))) values.push(match[1]!)
+  }
+  return values.map((value) => value.replaceAll("''", "'"))
+}
+
+/** 타입별 후보값. 실제 값으로 오해하지 않게 가짜임이 분명한 값만 쓴다. */
+function valuesFor(column: Column, n: number): string[] {
+  if (column.enumValues) return column.enumValues
+  const type = column.type.toLowerCase()
+  if (type.endsWith('[]')) return ['{}']
+  const day = String((n % 27) + 1).padStart(2, '0')
+  if (/^(small|big)?int|^integer/.test(type)) return [n, 0, n + 10, n + 100, n + 1000].map(String)
+  if (/^(numeric|decimal|real|double)/.test(type)) return [String(n), '0', `0.${n}`, String(n + 10), String(n + 100)]
+  if (type === 'boolean') return ['false', 'true']
+  if (type === 'date') return [`2000-01-${day}`, `2099-01-${day}`]
+  if (type.startsWith('timestamp')) return [`2000-01-${day} 00:00:00+00`, `2099-01-${day} 00:00:00+00`]
+  if (type.startsWith('time')) return ['09:00:00']
+  if (type.startsWith('interval')) return ['1 day']
+  if (type === 'json' || type === 'jsonb') return ['{}', '[]']
+  if (type === 'uuid') return [`00000000-0000-4000-9000-${String(n).padStart(12, '0')}`]
+  if (type === 'inet' || type === 'cidr') return [`192.0.2.${n % 250}`]
+  if (type === 'bytea') return ['\\x00']
+  const limit = /^(?:character varying|character|bpchar)\((\d+)\)/.exec(type)?.[1]
+  if (limit || /^(text|character|citext|varchar|bpchar|name)/.test(type)) {
+    const named = namedText(column.name, n)
+    const general = [`test-${n}`, `test-${n}-abcdefghijklmn`, `user${n}@example.test`, `https://example.test/${n}`,
+      `010-0000-${String(n).padStart(4, '0')}`, `test_${n}`, String(n), `#00000${n % 10}`]
+    const max = limit ? Number(limit) : Infinity
+    return [...named, ...general].map((value) => (value.length > max ? `${n}${value}`.slice(0, max) : value))
+  }
+  return []
+}
+
+function namedText(name: string, n: number): string[] {
+  const label = sensitiveLabel(name)
+  if (label === '이메일') return [`${n === 1 ? 'a' : n === 2 ? 'b' : `test${n}`}@example.test`]
+  if (label === '연락처') return [`010-0000-${String(n).padStart(4, '0')}`]
+  return /(url|link|website|avatar|image)$/i.test(name) ? [`https://example.test/${n}`] : []
+}

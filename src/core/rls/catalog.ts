@@ -1,0 +1,184 @@
+import type { PGlite } from '@electric-sql/pglite'
+import type { Operation } from './types'
+
+export interface Column {
+  name: string
+  type: string
+  notNull: boolean
+  hasDefault: boolean
+  generated: boolean
+  enumValues?: string[]
+  /** 단일 컬럼 외래 키. table은 'schema.name' */
+  fk?: { table: string; column: string }
+}
+
+export interface Policy {
+  name: string
+  command: Operation | 'all'
+  roles: string[]
+  permissive: boolean
+  using: string | null
+  check: string | null
+}
+
+export interface Check {
+  name: string
+  definition: string
+}
+
+export interface Owner {
+  column: string
+  source: 'fk' | 'policy' | 'name'
+}
+
+export interface TableInfo {
+  /** 'public.x' */
+  name: string
+  rlsEnabled: boolean
+  columns: Column[]
+  primaryKey: string[]
+  uniques: string[][]
+  checks: Check[]
+  policies: Policy[]
+  owner: Owner | null
+}
+
+export interface Catalog {
+  tables: TableInfo[]
+  /** RLS를 우회해 읽을 수 있는 뷰 */
+  unsafeViews: string[]
+  /** 외부에서 호출할 수 있는 SECURITY DEFINER 함수 */
+  definerFunctions: string[]
+}
+
+const NOT_EXTENSION = (oid: string) =>
+  `not exists (select 1 from pg_depend d where d.objid = ${oid} and d.deptype = 'e')`
+
+const TABLES = `
+select 'public.' || c.relname as name, c.relrowsecurity as "rlsEnabled",
+  (select json_agg(json_build_object(
+      'name', a.attname, 'type', format_type(coalesce(nullif(t.typbasetype, 0), a.atttypid), case when t.typbasetype = 0 then a.atttypmod else t.typtypmod end),
+      'notNull', a.attnotnull or t.typnotnull, 'hasDefault', a.atthasdef or a.attidentity = 'd',
+      'generated', a.attgenerated <> '' or a.attidentity = 'a',
+      'enumValues', (select json_agg(e.enumlabel order by e.enumsortorder) from pg_enum e
+                     where e.enumtypid = coalesce(nullif(t.typbasetype, 0), a.atttypid)),
+      'fk', (select json_build_object('table', fn.nspname || '.' || fc.relname, 'column', fa.attname)
+             from pg_constraint k join pg_class fc on fc.oid = k.confrelid join pg_namespace fn on fn.oid = fc.relnamespace
+             join pg_attribute fa on fa.attrelid = k.confrelid and fa.attnum = k.confkey[1]
+             where k.conrelid = c.oid and k.contype = 'f' and k.conkey = array[a.attnum] limit 1)
+    ) order by a.attnum)
+   from pg_attribute a join pg_type t on t.oid = a.atttypid
+   where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped) as columns,
+  (select json_agg(json_build_object('kind', i.indisprimary, 'columns',
+      (select json_agg(a.attname order by a.attnum) from pg_attribute a where a.attrelid = c.oid and a.attnum = any(i.indkey))))
+   from pg_index i where i.indrelid = c.oid and i.indisunique) as keys,
+  (select json_agg(json_build_object('name', k.conname, 'definition', pg_get_constraintdef(k.oid)) order by k.conname) from pg_constraint k where k.conrelid = c.oid and k.contype = 'c') as checks,
+  (select json_agg(json_build_object('name', p.polname,
+      'command', case p.polcmd when 'r' then 'select' when 'a' then 'insert' when 'w' then 'update' when 'd' then 'delete' else 'all' end,
+      'roles', (select json_agg(case when r = 0 then 'public' else pg_get_userbyid(r)::text end) from unnest(p.polroles) r),
+      'permissive', p.polpermissive,
+      'using', pg_get_expr(p.polqual, p.polrelid), 'check', pg_get_expr(p.polwithcheck, p.polrelid)) order by p.polname)
+   from pg_policy p where p.polrelid = c.oid) as policies
+from pg_class c
+where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and ${NOT_EXTENSION('c.oid')}
+order by c.relname`
+
+const VIEWS = `
+select 'public.' || c.relname as name from pg_class c
+where c.relnamespace = 'public'::regnamespace and c.relkind in ('v', 'm') and ${NOT_EXTENSION('c.oid')}
+  and not coalesce(c.reloptions && array['security_invoker=true', 'security_invoker=on', 'security_invoker=1'], false)
+  and (has_table_privilege('anon', c.oid, 'select') or has_table_privilege('authenticated', c.oid, 'select'))
+order by 1`
+
+const FUNCTIONS = `
+select distinct 'public.' || p.proname as name from pg_proc p
+where p.pronamespace = 'public'::regnamespace and p.prosecdef and p.prorettype not in ('trigger'::regtype, 'event_trigger'::regtype)
+  and ${NOT_EXTENSION('p.oid')}
+  and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))
+order by 1`
+
+interface RawTable {
+  name: string
+  rlsEnabled: boolean
+  columns: Column[] | null
+  keys: { kind: boolean; columns: string[] | null }[] | null
+  checks: Check[] | null
+  policies: Policy[] | null
+}
+
+export async function readCatalog(db: PGlite): Promise<Catalog> {
+  const raw = (await db.query<RawTable>(TABLES)).rows
+  const tables = raw.map((row): TableInfo => ({
+    name: row.name,
+    rlsEnabled: row.rlsEnabled,
+    columns: row.columns ?? [],
+    primaryKey: row.keys?.find((key) => key.kind)?.columns ?? [],
+    uniques: (row.keys ?? []).filter((key) => !key.kind).map((key) => key.columns ?? []),
+    checks: row.checks ?? [],
+    policies: row.policies ?? [],
+    owner: null,
+  }))
+  for (const table of tables) table.owner = inferOwner(table, tables)
+  const names = async (sql: string) => (await db.query<{ name: string }>(sql)).rows.map((row) => row.name)
+  return { tables, unsafeViews: await names(VIEWS), definerFunctions: await names(FUNCTIONS) }
+}
+
+const OWNER_NAMES = ['user_id', 'owner_id', 'author_id', 'created_by', 'profile_id', 'userId', 'ownerId']
+
+function inferOwner(table: TableInfo, tables: TableInfo[]): Owner | null {
+  const inPolicy = table.columns
+    .map((column) => column.name)
+    .filter((name) => table.policies.some((p) => comparesOwner(p.using, name) || comparesOwner(p.check, name)))
+  const candidates = table.columns.filter((column) => pointsToUser(column, tables)).map((column) => column.name)
+
+  if (candidates.length > 0) {
+    if (candidates.length === 1) return { column: candidates[0]!, source: 'fk' }
+    const narrowed = candidates.filter((name) => inPolicy.includes(name))
+    if (narrowed.length === 1) return { column: narrowed[0]!, source: 'fk' }
+    if (narrowed.length > 1) return null
+    const named = OWNER_NAMES.find((name) => candidates.includes(name))
+    return named ? { column: named, source: 'fk' } : null
+  }
+  if (inPolicy.length > 0) return inPolicy.length === 1 ? { column: inPolicy[0]!, source: 'policy' } : null
+  const named = OWNER_NAMES.find((name) => table.columns.some((column) => column.name === name))
+  return named ? { column: named, source: 'name' } : null
+}
+
+/** 외래 키를 따라가면 auth.users.id에 닿는지 확인한다. */
+export function pointsToUser(column: Column, tables: TableInfo[], depth = 0): boolean {
+  if (!column.fk || depth > 10) return false
+  if (column.fk.table === 'auth.users') return column.fk.column === 'id'
+  const next = tables.find((t) => t.name === column.fk!.table)?.columns.find((c) => c.name === column.fk!.column)
+  return next ? pointsToUser(next, tables, depth + 1) : false
+}
+
+/** 정책 식이 이 컬럼을 auth.uid()와 비교하는지 확인한다. 하위 쿼리의 다른 테이블 컬럼은 세지 않는다. */
+export function comparesOwner(expression: string | null, column: string): boolean {
+  if (!expression) return false
+  const text = expression
+    .replace(/\(\s*select\s+auth\.uid\(\)(\s+as\s+\w+)?\s*\)/gi, 'auth.uid()')
+    .replaceAll('auth.uid()', '@uid')
+    .replace(/::(character varying|[a-z_]+)/g, '')
+    .replace(/[()]/g, ' ')
+  const name = `(?:"${escape(column.replaceAll('"', '""'))}"|${escape(column)})`
+  return new RegExp(String.raw`@uid\s*=\s*${name}(?![\w.])|(?<![\w."])${name}\s*=\s*@uid`).test(text)
+}
+
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+const SENSITIVE: [label: string, words: RegExp][] = [
+  ['이메일', /(^|_)e?mail(_address)?$|이메일/],
+  ['연락처', /(^|_)(phone|mobile|tel|telephone|cellphone)(_(number|no|num))?$|연락처|전화|휴대폰/],
+  ['주소', /(^|_)(address|addr|zipcode|postal_code)(_?\d|_detail|_line_?\d)?$|주소/],
+  ['생년월일', /(^|_)(birth|birthday|birthdate|birth_date|date_of_birth|dob)$|생년월일|생일/],
+  ['비밀번호', /(^|_)(password|passwd|pwd)(_hash)?$|비밀번호/],
+  ['토큰', /(^|_)(token|secret|api_key|private_key)$|토큰/],
+  ['신분 정보', /(^|_)(ssn|passport(_number)?|resident_(number|no)|rrn)$|주민/],
+  ['결제 정보', /(^|_)(card_number|iban|bank_account|account_number)$|계좌|카드번호/],
+]
+
+/** 민감해 보이는 컬럼이면 사용자에게 보여줄 이름, 아니면 null */
+export function sensitiveLabel(column: string): string | null {
+  const snake = column.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+  return SENSITIVE.find(([, words]) => words.test(snake))?.[0] ?? null
+}
