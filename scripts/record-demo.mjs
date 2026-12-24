@@ -19,6 +19,7 @@ try {
   const pause = (ms) => page.waitForTimeout(ms)
   await page.goto('http://127.0.0.1:4173/', { waitUntil: 'load' })
   await pause(2000)
+  await page.screenshot({ path: join(media, 'start.png') })
   await page.getByRole('radio', { name: /본인/ }).check({ force: true })
   await pause(1500)
   await page.getByRole('button', { name: '취약한 예제로 체험하기' }).click()
