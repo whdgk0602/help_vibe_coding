@@ -1,6 +1,6 @@
 import type { PGlite } from '@electric-sql/pglite'
 import type { Operation } from './types'
-import { calls, mentionsMetadata, type MetadataFunction, withoutComments } from './metadata'
+import { calledNames, mentionsMetadata, type MetadataFunction, shortName, withoutComments } from './metadata'
 
 export interface Column {
   name: string
@@ -139,14 +139,15 @@ export async function readCatalog(db: PGlite): Promise<Catalog> {
     metadataFunctions: metadataFunctions((await db.query<MetadataFunction>(BODIES)).rows) }
 }
 
-function metadataFunctions(all: MetadataFunction[]): MetadataFunction[] {
-  const functions = all.map(({ name, body }) => ({ name, body: withoutComments(body) }))
-  return functions.flatMap((start) => {
+export function metadataFunctions(all: MetadataFunction[]): MetadataFunction[] {
+  const functions = all.map(({ name, body }) => ({ name, body: withoutComments(body), called: calledNames(body) }))
+  // user_metadata를 직접 보는 함수에서 시작해, 그것을 부르는 함수를 더 없을 때까지 더한다.
+  const found = new Set(functions.filter(({ body }) => mentionsMetadata(body)))
+  for (const inner of found) for (const outer of functions) if (outer.called.has(shortName(inner.name))) found.add(outer)
+  return functions.filter((f) => found.has(f)).map((start) => {
     const reached = new Set([start])
-    for (const { body } of reached)
-      for (const other of functions) if (calls(body, other.name.slice(other.name.indexOf('.') + 1))) reached.add(other)
-    const body = [...reached].map((f) => f.body).join('\n;\n')
-    return mentionsMetadata(body) ? [{ name: start.name, body }] : []
+    for (const { called } of reached) for (const other of found) if (called.has(shortName(other.name))) reached.add(other)
+    return { name: start.name, body: [...reached].map((f) => f.body).join('\n;\n') }
   })
 }
 

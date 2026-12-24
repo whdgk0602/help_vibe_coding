@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import type { Policy, TableInfo } from '../../src/core/rls/catalog'
+import { metadataFunctions, type Policy, type TableInfo } from '../../src/core/rls/catalog'
 import { type MetadataFunction, metadataClaims } from '../../src/core/rls/metadata'
 
 const column = (name: string, type = 'text') => ({ name, type, notNull: false, hasDefault: false, generated: false })
@@ -59,4 +59,13 @@ test('수정은 읽기 정책이 믿는 값도 함께 넣는다', () => {
   const t = table({ command: 'select', using: `(${get('team')} = 'cs'::text)` }, { command: 'update', using: `(${get('role')} = 'admin'::text)` })
   expect(metadataClaims(t, 'update', []).candidates).toContainEqual({ ...ADMIN, team: { value: 'cs' } })
   expect(metadataClaims(t, 'delete', []).trusts).toBe(false)
+})
+
+test('서로 부르는 함수가 아주 많아도 금방 끝난다', () => {
+  const functions = Array.from({ length: 300 }, (_, i) => ({ name: `public.f${i}`, body: `begin ${'perform something; '.repeat(200)} return f${(i + 1) % 300}() or f${(i + 7) % 300}(); end` }))
+  const started = performance.now()
+  expect(metadataFunctions(functions)).toEqual([])
+  const found = metadataFunctions([...functions, { name: 'public.last', body: `select auth.jwt() -> 'user_metadata' ->> 'role' = 'admin'` }, { name: 'app.first', body: 'select public.last()' }])
+  expect(found.map(({ name }) => name)).toEqual(['public.last', 'app.first'])
+  expect(performance.now() - started).toBeLessThan(2_000)
 })

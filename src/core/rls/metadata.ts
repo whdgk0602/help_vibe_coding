@@ -29,12 +29,13 @@ export const withoutComments = (sql: string) => sql.replace(/'(?:[^']|'')*'|--[^
 
 /** 식이 부르는 함수 중 user_metadata를 보는 것 */
 export function calledFunctions(text: string, functions: MetadataFunction[]): MetadataFunction[] {
-  return functions.filter(({ name }) => calls(text, name.slice(name.indexOf('.') + 1)))
+  const called = calledNames(text)
+  return functions.filter(({ name }) => called.has(shortName(name)))
 }
 
-export function calls(text: string, name: string): boolean {
-  return new RegExp(String.raw`(?<![\w"])"?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"?\s*\(`, 'i').test(text)
-}
+/** 식에서 괄호 앞에 나온 이름. 스키마는 뺀다. */
+export const calledNames = (text: string) => new Set([...text.matchAll(/(?:"([^"]+)"|([\p{L}_][\p{L}\p{N}_$]*))\s*\(/gu)].map((match) => match[1] ?? match[2]!.toLowerCase()))
+export const shortName = (name: string) => name.slice(name.indexOf('.') + 1)
 
 const clausesOf = (policy: Policy, operation: Operation) =>
   [...new Set(operation === 'insert' ? [policy.check ?? policy.using] : operation === 'update' ? [policy.using, policy.check] : [policy.using])]
