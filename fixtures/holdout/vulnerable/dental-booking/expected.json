@@ -1,0 +1,9 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.clinics", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.appointments", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.appointments", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.reviews", "status": "needs_review" },
+    { "ruleId": "entry/no-auth", "file": "app/api/appointments/[id]/reschedule/route.ts", "status": "needs_review" }
+  ]
+}

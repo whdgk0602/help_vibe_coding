@@ -1,0 +1,11 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.customers", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.customers", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.customers", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.invoices", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": "next.config.js", "status": "confirmed" },
+    { "ruleId": "secrets/hardcoded", "file": "app/api/export/route.ts", "status": "needs_review" },
+    { "ruleId": "entry/no-auth", "file": "app/api/invoices/[id]/remind/route.ts", "status": "needs_review" }
+  ]
+}

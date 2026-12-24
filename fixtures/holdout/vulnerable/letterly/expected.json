@@ -1,0 +1,14 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.newsletters", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.issues", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.subscribers", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.subscribers", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.subscribers", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.issue_comments", "status": "needs_review" },
+    { "ruleId": "rls/insert", "table": "public.issue_comments", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": ".env.local", "status": "confirmed" },
+    { "ruleId": "entry/no-auth", "file": "pages/api/issues/send.ts", "status": "needs_review" },
+    { "ruleId": "entry/no-auth", "file": "app/api/webhooks/resend/route.ts", "status": "needs_review" }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.expenses", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.settlements", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": "lib/supabase/elevated.ts", "status": "confirmed" }
+  ]
+}

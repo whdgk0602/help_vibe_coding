@@ -1,0 +1,8 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.sitter_listings", "status": "needs_review" },
+    { "ruleId": "rls/write", "table": "public.sitter_listings", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.bookings", "status": "reproduced" },
+    { "ruleId": "entry/no-auth", "file": "src/app/listings/actions.ts", "status": "needs_review" }
+  ]
+}
