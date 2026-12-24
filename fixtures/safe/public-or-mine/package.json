@@ -1,0 +1,7 @@
+{
+  "name": "public-or-mine",
+  "dependencies": {
+    "next": "16.0.0",
+    "@supabase/supabase-js": "2.0.0"
+  }
+}

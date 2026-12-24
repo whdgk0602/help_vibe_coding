@@ -1,0 +1,15 @@
+{
+  "findings": [
+    {
+      "ruleId": "rls/read",
+      "table": "public.memos",
+      "status": "needs_review"
+    },
+    {
+      "ruleId": "rls/write",
+      "table": "public.memos",
+      "status": "needs_review"
+    }
+  ],
+  "fixable": []
+}

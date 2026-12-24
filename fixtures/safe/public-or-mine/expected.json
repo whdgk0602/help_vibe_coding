@@ -1,0 +1,10 @@
+{
+  "findings": [
+    {
+      "ruleId": "rls/read",
+      "table": "public.articles",
+      "status": "needs_review"
+    }
+  ],
+  "fixable": []
+}
