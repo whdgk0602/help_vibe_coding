@@ -3,7 +3,7 @@ import { attackAll } from './attack'
 import { type Catalog, readCatalog, type TableInfo } from './catalog'
 import { buildFix } from './fix'
 import { judge, RULE_OPERATIONS } from './judge'
-import { openPolicies, policiesFor } from './policy'
+import { openBranches, openPolicies, policiesFor } from './policy'
 import { type Count, createDb, type MigrationFailure, runMigrations, sortFiles, type SqlFile, tablesOf } from './migrate'
 import { seed } from './seed'
 import { splitSql } from './split'
@@ -134,8 +134,8 @@ function attachDetails(findings: Finding[], catalog: Catalog, attacks: AttackRes
 function findPolicy<T extends { sql: string }>(statements: T[], table: TableInfo, operations: readonly Operation[]): T | undefined {
   if (!table.rlsEnabled) return undefined
   const open = operations.flatMap((operation) => openPolicies(table, operation))
-  const policies = open.length > 0 ? open
-    : operations.length > 0 ? operations.flatMap((operation) => policiesFor(table, operation)) : table.policies
+  const shared = operations.flatMap((operation) => policiesFor(table, operation).filter((policy) => openBranches(table, policy, operation).length > 0))
+  const policies = [open, shared, operations.flatMap((operation) => policiesFor(table, operation))].find((found) => found.length > 0) ?? table.policies
   const names = policies.map((policy) => policy.name)
   return statements.findLast(({ sql }) => /^create\s+policy\b/i.test(sql) && names.some((name) => {
     const written = /^create\s+policy\s+(?:"((?:[^"]|"")+)"|(\S+))/i.exec(sql)

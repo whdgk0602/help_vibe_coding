@@ -1,6 +1,6 @@
 import { type Catalog, sensitiveLabel, type TableInfo } from './catalog'
 import type { MigrationFailure } from './migrate'
-import { openPolicies, rowCondition } from './policy'
+import { openBranches, policiesFor } from './policy'
 import type { AttackResult, Finding, Operation, Severity, Status } from './types'
 
 export interface JudgeInput {
@@ -148,7 +148,7 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
       impact: '다른 사람의 데이터를 망가뜨리거나 없앨 수 있습니다.' }
   }
 
-  if (allowed.length === 0 && hostile.some((a) => a.blind))
+  if (allowed.length === 0 && hostile.some((a) => a.blind) && !hostile.some((a) => a.condition))
     return { ...base, status: 'needs_review', severity: 'low', title: `${name}의 수정·삭제 정책이 소유자를 확인하지 않습니다.`,
       impact: '조건 없는 요청으로는 다른 회원의 데이터가 바뀝니다. Supabase API는 기본 설정에서 이런 요청을 막습니다.',
       fix: { guidance: '수정·삭제 정책에도 소유자 조건을 추가하세요.' } }
@@ -157,7 +157,7 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
   const conditional = isPublicRead ? undefined : hostile.find((a) => a.condition)
   const untested = !isPublicRead && !hostile.every((a) => /^permission denied|권한이 없습니다/.test(a.message ?? '')) &&
     table.rlsEnabled && table.policies.every((policy) => policy.permissive)
-    ? operations.flatMap((operation) => openPolicies(table, operation).map((policy) => rowCondition(policy, operation))).find(Boolean)
+    ? operations.flatMap((operation) => policiesFor(table, operation).flatMap((policy) => openBranches(table, policy, operation)))[0]?.clause
     : undefined
   if (allowed.length === 0 && (conditional || untested)) {
     const verb = RULE_LABEL[rule]

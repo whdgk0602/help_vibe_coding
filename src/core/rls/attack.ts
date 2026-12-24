@@ -1,6 +1,6 @@
 import type { PGlite } from '@electric-sql/pglite'
 import type { Catalog, TableInfo } from './catalog'
-import { clauseOf, openPolicies, rowCondition, stateFor } from './policy'
+import { openBranches, openPolicies, policiesFor, stateFor } from './policy'
 import type { Count } from './migrate'
 import { grantsPrivilege, leaveRoster, removeRival, type Row, type SeedResult, type SeedTable } from './seed'
 import { type RunResult, runAs } from './session'
@@ -9,6 +9,7 @@ import { type Actor, type AttackResult, type Operation, USER_A, USER_B } from '.
 
 const ACTORS: Actor[] = ['anon', 'userB', 'userA']
 const CHANGED_NOW = `xmin::text = (pg_current_xact_id()::text::bigint % 4294967296)::text`
+const MAX_CONDITIONS = 24
 const WITHOUT_FK = 'set local session_replication_role = replica;'
 
 /** 명단에 있으면 권한이 생기는 테이블과, 회원을 명단에서 빼는 SQL */
@@ -62,7 +63,7 @@ export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable,
     const context = contextFor(db, table, seed, actor, leaving(away))
     for (const [operation, run] of Object.entries(OPERATIONS) as [Operation, Attempt][]) {
       let main = await run(context)
-      if (actor !== 'userA' && main.every((r) => r.outcome === 'blocked')) main.push(...(await conditional(context, operation, run)))
+      if (actor !== 'userA' && main.every((r) => r.outcome === 'blocked' || r.blind)) main.push(...(await conditional(context, operation, run)))
       if (!main.some((r) => r.outcome === 'allowed' && !r.blind)) {
         if (actor === 'userA' && away.length > 0) {
           const inside = (await run({ ...context, members: '' })).find((r) => r.outcome === 'allowed')
@@ -83,13 +84,20 @@ export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable,
 type Attempt = (context: Context) => Promise<AttackResult[]>
 const OPERATIONS: Record<Operation, Attempt> = { select, insert, update, delete: remove }
 
-/** 소유자를 보지 않는 정책이 행의 상태를 조건으로 걸었으면, A의 행을 그 상태로 바꾼 뒤 다시 시도한다. */
+/** 시험할 행의 상태. 수정과 삭제는 읽을 수 있는 행에만 되므로 읽기 정책의 상태도 함께 시험한다. */
+function conditionsFor(table: TableInfo, operation: Operation): string[] {
+  const testable = (of: Operation) => policiesFor(table, of).flatMap((policy) => openBranches(table, policy, of)).filter((b) => b.testable).map((b) => b.clause)
+  const own = testable(operation)
+  if (operation === 'select' || operation === 'insert' || (own.length === 0 && openPolicies(table, operation).length === 0)) return own
+  const readable = testable('select')
+  return [...new Set([...own, ...readable, ...own.flatMap((a) => readable.map((b) => `${a} and ${b}`))])].slice(0, MAX_CONDITIONS)
+}
+
+/** 행의 상태만 맞으면 누구에게나 열리는 갈래마다, A의 행을 그 상태로 바꾼 뒤 다시 시도한다. */
 async function conditional(context: Context, operation: Operation, run: Attempt): Promise<AttackResult[]> {
   const { table, seed, target, whereA } = context
-  for (const policy of openPolicies(table, operation)) {
-    const condition = rowCondition(policy, operation)
-    if (!condition) continue
-    const state = stateFor(clauseOf(policy, operation)!, table)
+  for (const clause of conditionsFor(table, operation)) {
+    const state = stateFor(clause, table)
     const names = Object.keys(state)
     if (names.length === 0) continue
     const rowA = { ...seed.rowA, ...state }
@@ -99,7 +107,7 @@ async function conditional(context: Context, operation: Operation, run: Attempt)
       ...context, setup, whereA: matchRow(table, rowA), seed: { ...seed, rowA, insertAsA: { ...seed.insertAsA, ...state } },
     })
     const success = results.find((r) => r.outcome === 'allowed' && !r.blind)
-    if (success) return [{ ...success, condition }]
+    if (success) return [{ ...success, condition: clause }]
   }
   return []
 }
