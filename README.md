@@ -4,6 +4,8 @@ Next.js와 Supabase로 만든 앱을 공개하기 전에, **다른 사람이 내
 
 프로젝트 ZIP을 올리면 브라우저 안에 연습용 DB를 만들고, 비회원과 다른 회원이 되어 공격합니다. 뚫린 곳은 고칠 SQL을 제안하고, 적용한 뒤 다시 공격해 막혔는지 확인합니다. 올린 코드는 브라우저 밖으로 나가지 않습니다.
 
+**바로 써 보기: https://help-vibe-coding.vercel.app**
+
 ![점검 결과 화면. 재현된 문제가 심각한 순서로 나온다](docs/media/result.png)
 
 [시연 영상 (약 30초)](docs/media/demo.webm)
