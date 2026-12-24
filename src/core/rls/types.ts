@@ -26,6 +26,8 @@ export interface AttackResult {
   blind?: boolean
   /** 행이 이 조건을 만족하는 상태일 때만 성공함 (정책 식) */
   condition?: string
+  /** 회원이 자기 user_metadata를 이 값으로 바꿨을 때만 성공함 */
+  metadata?: Record<string, string | boolean>
   code?: string
   message?: string
 }

@@ -19,7 +19,7 @@ function run(attacks: AttackResult[], over: Partial<JudgeInput> = {}, info: Part
       if (!all.some((a) => a.actor === actor && a.operation === operation && !a.blind))
         all.push(hit(actor, operation, { outcome: actor === 'userA' ? 'allowed' : 'blocked', affectedRows: 0 }))
   const findings = judge({
-    catalog: { tables: [table(info)], unsafeViews: [], definerFunctions: [] }, attacks: all,
+    catalog: { tables: [table(info)], unsafeViews: [], definerFunctions: [], metadataFunctions: [] }, attacks: all,
     seedFailed: new Map(), failures: [], publicTables: new Set(), ...over,
   })
   return (ruleId: string) =>
@@ -86,7 +86,7 @@ test('무관한 실패는 판정에 영향이 없다', () =>
   expect(run([], { failures: [failure('ignored'), failure({ tables: ['public.x'] })] })('rls/read')?.status).toBe('passed'))
 
 test('만들어지지 못한 테이블도 판정 불가로 남긴다', () => {
-  const findings = judge({ catalog: { tables: [], unsafeViews: [], definerFunctions: [] }, attacks: [], seedFailed: new Map(),
+  const findings = judge({ catalog: { tables: [], unsafeViews: [], definerFunctions: [], metadataFunctions: [] }, attacks: [], seedFailed: new Map(),
     failures: [failure({ tables: ['public.lost', 'auth.users'] })], publicTables: new Set() })
   expect(findings.map((f) => f.id)).toEqual(['rls/read:public.lost', 'rls/write:public.lost', 'rls/insert:public.lost'])
 })
@@ -94,7 +94,7 @@ test('만들어지지 못한 테이블도 판정 불가로 남긴다', () => {
 test('정책이 없는 테이블, 우회 뷰와 함수를 안내한다', () => {
   expect(run([], {}, { policies: [] })('rls/no-policy')).toMatchObject({ status: 'needs_review', severity: 'low' })
   expect(run([], {}, { policies: [], rlsEnabled: false })('rls/no-policy')).toBeUndefined()
-  const get = run([], { catalog: { tables: [], unsafeViews: ['public.v'], definerFunctions: ['public.f'] } })
+  const get = run([], { catalog: { tables: [], unsafeViews: ['public.v'], definerFunctions: ['public.f'], metadataFunctions: [] } })
   expect(get('rls/view')).toMatchObject({ id: 'rls/view:public.v', status: 'needs_review', severity: 'low' })
   expect(get('rls/definer')).toMatchObject({ id: 'rls/definer:public.f', status: 'needs_review', severity: 'low' })
 })

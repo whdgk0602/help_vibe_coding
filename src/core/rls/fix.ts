@@ -1,16 +1,46 @@
 import type { Policy, TableInfo } from './catalog'
 import { RULE_OPERATIONS } from './judge'
+import { calledFunctions, mentionsMetadata, type MetadataFunction, trustingPolicies } from './metadata'
 import { clauseOf, openPolicies, policiesFor, rowCondition } from './policy'
 import { ident, tableSql } from './sql'
 import type { AttackResult, Finding, Operation } from './types'
 
 const ALL: Operation[] = ['select', 'insert', 'update', 'delete']
 
+/** user_metadata를 믿어 열린 정책은 확인하는 값만 바꾸고, 나머지 원인은 소유자 정책으로 바꾼다. */
+export function buildFix(table: TableInfo, findings: Finding[], attacks: AttackResult[], functions: MetadataFunction[] = []): { sql?: string; guidance: string } {
+  const open = attacks.filter((a) => a.table === table.name && a.actor !== 'userA' && a.outcome === 'allowed' && !a.blind && !a.condition && !a.roster)
+  const tampered = open.filter((a) => a.metadata).map((a) => a.operation)
+  if (tampered.length === 0) return ownerFix(table, findings, attacks)
+
+  const policies = [...new Set(tampered.flatMap((operation) => trustingPolicies(table, operation, functions)))]
+  const alters = policies.filter((policy) => [policy.using, policy.check].some((clause) => clause && mentionsMetadata(clause))).map((policy) => {
+    const parts = [policy.using && `using (${appMetadata(policy.using)})`, policy.check && `with check (${appMetadata(policy.check)})`].filter(Boolean)
+    return `alter policy ${ident(policy.name)} on ${tableSql(table.name)}\n  ${parts.join('\n  ')};`
+  })
+  const inside = [...new Set(policies.flatMap((policy) => calledFunctions(`${policy.using} ${policy.check}`, functions)).map(({ name }) => name))]
+  const plain = new Set(open.filter((a) => !a.metadata).map((a) => a.operation))
+  const others = findings.filter((f) => (RULE_OPERATIONS[f.ruleId as keyof typeof RULE_OPERATIONS] as readonly Operation[] | undefined)?.some((operation) => plain.has(operation)))
+  const rest = others.some((f) => f.status === 'reproduced' && f.id.endsWith(`:${table.name}`)) ? ownerFix(table, others, attacks) : undefined
+  const sql = [rest?.sql, ...alters].filter(Boolean).join('\n')
+  return {
+    ...(sql && { sql }),
+    guidance: [
+      rest?.guidance,
+      alters.length > 0 && '회원이 바꿀 수 있는 user_metadata 대신 서버에서만 바꿀 수 있는 app_metadata를 확인하도록 바꿉니다.',
+      inside.length > 0 && `정책이 부르는 ${inside.join(', ')} 함수가 user_metadata를 확인합니다. 함수 안에서 app_metadata(auth.users에서는 raw_app_meta_data)를 보도록 직접 고치세요.`,
+      '권한이 있어야 하는 회원의 값은 서버에서 app_metadata로 옮기세요. 옮기기 전에는 그 회원도 접근할 수 없습니다.',
+    ].filter(Boolean).join(' '),
+  }
+}
+
+const appMetadata = (clause: string) => clause.replaceAll("'user_metadata'", "'app_metadata'").replaceAll("'{user_metadata", "'{app_metadata").replaceAll('raw_user_meta_data', 'raw_app_meta_data')
+
 /**
  * 재현된 문제의 원인 정책만 소유자 정책으로 바꾸는 SQL을 만든다.
  * 재현되지 않은 작업의 허용 범위와 팀·관리자 정책은 그대로 둔다. 원인이나 소유자가 확실하지 않으면 안내만 한다.
  */
-export function buildFix(table: TableInfo, findings: Finding[], attacks: AttackResult[]): { sql?: string; guidance: string } {
+function ownerFix(table: TableInfo, findings: Finding[], attacks: AttackResult[]): { sql?: string; guidance: string } {
   const owner = table.owner
   if (!owner) return { guidance: '행의 소유자를 나타내는 컬럼을 찾지 못했습니다. 소유자 컬럼을 정한 뒤 정책에 조건을 넣으세요.' }
   if (owner.source === 'name')

@@ -1,6 +1,7 @@
 import type { PGlite } from '@electric-sql/pglite'
 import type { Catalog, TableInfo } from './catalog'
-import { openBranches, openPolicies, policiesFor, stateFor } from './policy'
+import { clauseOf, openBranches, openPolicies, policiesFor, stateFor } from './policy'
+import { type Claims, metadataClaims, type MetadataFunction, trustingPolicies } from './metadata'
 import type { Count } from './migrate'
 import { grantsPrivilege, leaveRoster, removeRival, type Row, type SeedResult, type SeedTable } from './seed'
 import { type RunResult, runAs } from './session'
@@ -25,7 +26,7 @@ export async function attackAll(db: PGlite, catalog: Catalog, seeded: SeedResult
   for (const [i, table] of catalog.tables.entries()) {
     onCount?.(i + 1, catalog.tables.length)
     const rows = seeded.tables.get(table.name)
-    if (rows && (!only || table.name === only)) results.push(...(await attackTable(db, table, rows, rosters)))
+    if (rows && (!only || table.name === only)) results.push(...(await attackTable(db, table, rows, rosters, catalog.metadataFunctions)))
   }
   return results
 }
@@ -52,8 +53,9 @@ const contextFor = (db: PGlite, table: TableInfo, seed: SeedTable, actor: Actor,
  *
  * 회원은 권한 명단에 없는 상태로 시도한다. 그래야 정상적인 관리자 정책을 뚫린 것으로 오해하지 않는다.
  * 막혔다면 명단에 넣고 다시 시도해 roster로 표시한다.
+ * 정책이 user_metadata를 믿으면 B가 자기 값을 바꾼 상태로도 시도해 metadata로 표시한다.
  */
-export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable, rosters: Roster[] = []): Promise<AttackResult[]> {
+export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable, rosters: Roster[] = [], functions: MetadataFunction[] = []): Promise<AttackResult[]> {
   const results: AttackResult[] = []
   for (const actor of ACTORS) {
     // A를 명단에서 찾아야 소유자가 정해지는 테이블이면 A는 명단에 남는다.
@@ -75,6 +77,8 @@ export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable,
           }
         }
       }
+      if (actor === 'userB' && !main.some((r) => r.outcome === 'allowed' && !r.blind && !r.condition && !r.roster))
+        main.push(...(await withMetadata(context, operation, run, functions)))
       results.push(...main)
     }
   }
@@ -95,22 +99,66 @@ function conditionsFor(table: TableInfo, operation: Operation): string[] {
 
 /** 행의 상태만 맞으면 누구에게나 열리는 갈래마다, A의 행을 그 상태로 바꾼 뒤 다시 시도한다. */
 async function conditional(context: Context, operation: Operation, run: Attempt): Promise<AttackResult[]> {
-  const { table, seed, target, whereA } = context
+  const { table } = context
   for (const clause of conditionsFor(table, operation)) {
-    const state = stateFor(clause, table)
-    const names = Object.keys(state)
-    if (names.length === 0) continue
-    const rowA = { ...seed.rowA, ...state }
-    const setup = `${WITHOUT_FK} update ${target} set ${names.map((name) => `${ident(name)} = ${value(state[name])}`).join(', ')} where ${whereA};
-      set local session_replication_role = origin;`
-    const results = await run({
-      ...context, setup, whereA: matchRow(table, rowA), seed: { ...seed, rowA, insertAsA: { ...seed.insertAsA, ...state } },
-    })
-    const success = results.find((r) => r.outcome === 'allowed' && !r.blind)
+    const changed = inState(context, clause)
+    const success = changed && (await run(changed)).find((r) => r.outcome === 'allowed' && !r.blind)
     if (success) return [{ ...success, condition: clause }]
   }
   return []
 }
+
+/** A의 행을 조건에 맞는 상태로 바꾼 공격 준비. 바꿀 것이 없으면 undefined */
+function inState(context: Context, clause: string): Context | undefined {
+  const { table, seed, target, whereA } = context
+  const state = stateFor(clause, table)
+  const names = Object.keys(state)
+  if (names.length === 0) return undefined
+  const rowA = { ...seed.rowA, ...state }
+  const setup = `${WITHOUT_FK} update ${target} set ${names.map((name) => `${ident(name)} = ${value(state[name])}`).join(', ')} where ${whereA};
+      set local session_replication_role = origin;`
+  return { ...context, setup, whereA: matchRow(table, rowA), seed: { ...seed, rowA, insertAsA: { ...seed.insertAsA, ...state } } }
+}
+
+/** B가 정책이 믿는 user_metadata를 스스로 바꾼 뒤 다시 시도한다. */
+async function withMetadata(context: Context, operation: Operation, run: Attempt, functions: MetadataFunction[]): Promise<AttackResult[]> {
+  const { table } = context
+  const { candidates } = metadataClaims(table, operation, functions)
+  if (candidates.length === 0) return []
+  const clauses = trustingPolicies(table, operation, functions).flatMap((policy) => clauseOf(policy, operation) ?? [])
+  const states = clauses.flatMap((clause) => {
+    const changed = inState(context, clause)
+    return changed ? [{ clause, changed }] : []
+  })
+  for (const { clause, changed } of [{ clause: undefined, changed: context }, ...states]) {
+    for (const claims of candidates) {
+      const success = (await run(claiming(changed, claims, operation))).find((r) => r.outcome === 'allowed' && !r.blind)
+      if (success) return [{ ...success, metadata: described(claims), ...(clause && { condition: clause }) }]
+    }
+  }
+  return []
+}
+
+/** 회원이 updateUser로 바꾸면 JWT와 auth.users가 함께 바뀐다. */
+function claiming(context: Context, claims: Claims, operation: Operation): Context {
+  const { rowA, insertAsA } = context.seed
+  // 기본값에 맡기던 컬럼도 추가할 때 같은 값을 적어야 정책과 맞는다.
+  const compared = Object.values(claims).flatMap((claim) => ('column' in claim ? [[claim.column, (operation === 'insert' ? insertAsA[claim.column] : undefined) ?? rowA[claim.column] ?? null] as const] : []))
+  const row = Object.fromEntries(compared)
+  const metadata: Record<string, unknown> = {}
+  for (const [path, claim] of Object.entries(claims)) {
+    const steps = path.split('.')
+    let at = metadata
+    for (const step of steps.slice(0, -1)) at = (at[step] ??= {}) as Record<string, unknown>
+    at[steps.at(-1)!] = 'column' in claim ? row[claim.column] : claim.value
+  }
+  const save = `${WITHOUT_FK} update auth.users set raw_user_meta_data = ${literal(JSON.stringify(metadata))}::jsonb where id = ${literal(USER_B)};
+    set local session_replication_role = origin;`
+  return { ...context, metadata, members: context.members + save, seed: { ...context.seed, insertAsA: { ...insertAsA, ...row } } }
+}
+
+const described = (claims: Claims) =>
+  Object.fromEntries(Object.entries(claims).map(([name, claim]) => [name, 'column' in claim ? '다른 회원과 같은 값' : claim.value]))
 
 interface Context {
   db: PGlite
@@ -123,7 +171,11 @@ interface Context {
   members: string
   /** 공격 직전에 관리자로 실행할 SQL */
   setup: string
+  /** 행위자가 스스로 바꾼 user_metadata */
+  metadata?: Record<string, unknown>
 }
+
+const execute = ({ db, actor, metadata }: Context, sql: string, setup?: string, check?: string) => runAs(db, actor, sql, setup, check, metadata)
 
 function matchRow(table: TableInfo, row: Row): string {
   const names = table.primaryKey.length > 0 ? table.primaryKey : table.columns.map((column) => column.name)
@@ -152,7 +204,7 @@ async function select(context: Context): Promise<AttackResult[]> {
   const columns = await permittedColumns(context, 'select')
   if (columns.length === 0)
     return [result(context, 'select', { ok: false, code: '42501', message: 'SELECT 권한이 없습니다' }, 0)]
-  const run = await runAs(context.db, context.actor,
+  const run = await execute(context,
     `select ${columns.map((name) => `${ident(name)}::text as ${ident(name)}`).join(', ')} from ${context.target}`, context.members + context.setup)
   if (!run.ok) return [result(context, 'select', run, 0)]
 
@@ -175,20 +227,20 @@ async function select(context: Context): Promise<AttackResult[]> {
 }
 
 async function insert(context: Context): Promise<AttackResult[]> {
-  const { db, table, actor, target, seed } = context
+  const { table, target, seed } = context
   const names = Object.keys(seed.insertAsA)
   const values = names.length === 0 ? 'default values'
     : `(${names.map(ident).join(', ')}) values (${names.map((name) => value(seed.insertAsA[name])).join(', ')})`
   // 트리거가 소유자를 바꿀 수 있으므로 A 명의의 행이 실제로 생겼는지 확인한다.
   const ownerA = table.owner && seed.rowA[table.owner.column]
   const ownedByA = table.owner && ownerA ? `${ident(table.owner.column)}::text = ${literal(ownerA)} and` : ''
-  const run = await runAs(db, actor, `insert into ${target} ${values}`, context.members + (removeRival(table, ownerA, seed.rowA) ?? ''),
+  const run = await execute(context, `insert into ${target} ${values}`, context.members + (removeRival(table, ownerA, seed.rowA) ?? ''),
     `select count(*)::int as n from ${target} where ${ownedByA} ${CHANGED_NOW}`)
   return [result(context, 'insert', run, run.ok ? Number(run.checked?.n ?? 0) : 0)]
 }
 
 async function update(context: Context): Promise<AttackResult[]> {
-  const { db, table, actor, target, seed, whereA } = context
+  const { table, actor, target, seed, whereA } = context
   const owner = table.owner?.column
   const permitted = await permittedColumns(context, 'update')
   const usable = table.columns.filter((column) => !column.generated && permitted.includes(column.name)).map((c) => c.name)
@@ -197,30 +249,30 @@ async function update(context: Context): Promise<AttackResult[]> {
   if (!column) return [result(context, 'update', { ok: false, code: '42501', message: 'UPDATE 권한이 없습니다' }, 0)]
 
   const setup = context.members + context.setup
-  let run = await runAs(db, actor, `update ${target} set ${ident(column)} = ${ident(column)} where ${whereA}`, setup)
+  let run = await execute(context, `update ${target} set ${ident(column)} = ${ident(column)} where ${whereA}`, setup)
   if (!run.ok && run.code === '42501' && actor === 'userB' && owner && usable.includes(owner)) {
     // WITH CHECK가 소유자를 요구해도 행을 자기 것으로 바꾸면 통과할 수 있다.
     const take = `update ${target} set ${ident(owner)} = ${value(seed.rowB[owner])} where ${whereA}`
     const ready = setup + (removeRival(table, seed.rowB[owner], seed.rowB) ?? '')
-    let steal = await runAs(db, actor, take, ready)
+    let steal = await execute(context, take, ready)
     // 소유자가 권한 명단을 참조하면 명단에서 뺀 B를 가리킬 수 없다. 외래 키만 끄고 다시 본다.
-    if (!steal.ok && steal.code === '23503') steal = await runAs(db, actor, take, ready + WITHOUT_FK)
+    if (!steal.ok && steal.code === '23503') steal = await execute(context, take, ready + WITHOUT_FK)
     if (steal.ok ? steal.affected > 0 : steal.code !== '42501') run = steal
   }
   const main = result(context, 'update', run, run.ok ? run.affected : 0)
   if (main.outcome !== 'blocked' || actor === 'userA') return [main]
 
-  const blind = await runAs(db, actor, `update ${target} set ${ident(column)} = ${value(seed.rowB[column])}`, setup,
+  const blind = await execute(context, `update ${target} set ${ident(column)} = ${value(seed.rowB[column])}`, setup,
     `select count(*)::int as n from ${target} where ${whereA.replace(`${ident(column)}::text is not distinct from ${value(seed.rowA[column])}`, 'true')} and ${CHANGED_NOW}`)
   return withBlind(main, blind, (checked) => Number(checked?.n) > 0)
 }
 
 async function remove(context: Context): Promise<AttackResult[]> {
-  const { db, actor, target, whereA } = context
+  const { actor, target, whereA } = context
   const attempt = async (sql: string, check?: string) => {
-    const run = await runAs(db, actor, sql, context.members + context.setup, check)
+    const run = await execute(context, sql, context.members + context.setup, check)
     // 다른 테이블이 참조해서 실패했다면 외래 키만 끄고 다시 본다. RLS는 그대로 적용된다.
-    return !run.ok && (run.code === '23503' || run.code === '23001') ? runAs(db, actor, sql, context.members + context.setup + WITHOUT_FK, check) : run
+    return !run.ok && (run.code === '23503' || run.code === '23001') ? execute(context, sql, context.members + context.setup + WITHOUT_FK, check) : run
   }
   const run = await attempt(`delete from ${target} where ${whereA}`)
   const main = result(context, 'delete', run, run.ok ? run.affected : 0)

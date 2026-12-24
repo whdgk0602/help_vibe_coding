@@ -4,6 +4,7 @@ import { type Catalog, readCatalog, type TableInfo } from './catalog'
 import { buildFix } from './fix'
 import { judge, RULE_OPERATIONS } from './judge'
 import { openBranches, openPolicies, policiesFor } from './policy'
+import { trustingPolicies } from './metadata'
 import { type Count, createDb, type MigrationFailure, runMigrations, sortFiles, type SqlFile, tablesOf } from './migrate'
 import { seed } from './seed'
 import { splitSql } from './split'
@@ -92,7 +93,7 @@ export async function verifyFix(files: SqlFile[], table: string, fixSql: string,
     const ownerPreserved = lostAccess.length === 0
     const newlyExposed = after
       .filter((a) => a.actor !== 'userA' && a.outcome === 'allowed')
-      .filter((a) => !before.attacks.some((b) => b.table === table && same(a, b) && b.outcome === 'allowed' && (a.roster || !b.roster)))
+      .filter((a) => !before.attacks.some((b) => b.table === table && same(a, b) && b.outcome === 'allowed' && (a.roster || !b.roster) && (a.metadata || !b.metadata)))
       .map(({ actor, operation }) => ({ actor, operation }))
     return {
       fixed: attacksBlocked && ownerPreserved && newlyExposed.length === 0,
@@ -121,21 +122,23 @@ function attachDetails(findings: Finding[], catalog: Catalog, attacks: AttackRes
   for (const finding of findings) {
     const table = catalog.tables.find((t) => finding.id === `${finding.ruleId}:${t.name}`)
     if (!table || finding.status === 'passed' || finding.status === 'inconclusive') continue
-    if (finding.status === 'reproduced') finding.fix = buildFix(table, findings, attacks)
+    if (finding.status === 'reproduced') finding.fix = buildFix(table, findings, attacks, catalog.metadataFunctions)
 
     const own = statements.filter((s) => s.tables.includes(table.name))
-    const cause = findPolicy(own, table, operationsOf(finding)) ?? own.find((s) => /^create\s/i.test(s.sql) && /^\S+\s+(unlogged\s+)?table\b/i.test(s.sql))
+    const cause = findPolicy(own, table, operationsOf(finding), finding, catalog) ?? own.find((s) => /^create\s/i.test(s.sql) && /^\S+\s+(unlogged\s+)?table\b/i.test(s.sql))
     if (!cause) continue
     finding.location = { file: cause.file, line: cause.line }
     finding.evidence.unshift({ kind: 'code', excerpt: cause.sql })
   }
 }
 
-function findPolicy<T extends { sql: string }>(statements: T[], table: TableInfo, operations: readonly Operation[]): T | undefined {
+function findPolicy<T extends { sql: string }>(statements: T[], table: TableInfo, operations: readonly Operation[], finding: Finding, catalog: Catalog): T | undefined {
   if (!table.rlsEnabled) return undefined
   const open = operations.flatMap((operation) => openPolicies(table, operation))
   const shared = operations.flatMap((operation) => policiesFor(table, operation).filter((policy) => openBranches(table, policy, operation).length > 0))
-  const policies = [open, shared, operations.flatMap((operation) => policiesFor(table, operation))].find((found) => found.length > 0) ?? table.policies
+  const trusting = operations.flatMap((operation) => trustingPolicies(table, operation, catalog.metadataFunctions))
+  const byMetadata = finding.evidence.some((e) => e.kind === 'attack' && e.result.metadata)
+  const policies = [...(byMetadata ? [trusting] : []), open, shared, trusting, operations.flatMap((operation) => policiesFor(table, operation))].find((found) => found.length > 0) ?? table.policies
   const names = policies.map((policy) => policy.name)
   return statements.findLast(({ sql }) => /^create\s+policy\b/i.test(sql) && names.some((name) => {
     const written = /^create\s+policy\s+(?:"((?:[^"]|"")+)"|(\S+))/i.exec(sql)

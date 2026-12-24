@@ -13,10 +13,11 @@ const IDENTITY: Record<Actor, { role: 'anon' | 'authenticated'; sub?: string; aa
 
 /**
  * 행위자의 역할과 JWT로 쿼리 하나를 실행하고 항상 롤백한다.
+ * metadata는 행위자가 스스로 바꾼 user_metadata다.
  * adminSetup은 역할 전환 전에, adminCheck는 롤백 직전에 관리자 권한으로 실행된다.
  */
 export async function runAs(
-  db: PGlite, actor: Actor, sql: string, adminSetup?: string, adminCheck?: string,
+  db: PGlite, actor: Actor, sql: string, adminSetup?: string, adminCheck?: string, metadata?: Record<string, unknown>,
 ): Promise<RunResult> {
   const identity = IDENTITY[actor]
   await db.exec('begin')
@@ -28,7 +29,7 @@ export async function runAs(
         return { ok: false, code: 'SETUP', message: describe(error).message }
       }
     }
-    await db.query(`select set_config('request.jwt.claims', $1, true)`, [JSON.stringify(identity)])
+    await db.query(`select set_config('request.jwt.claims', $1, true)`, [JSON.stringify({ ...identity, ...(metadata && { user_metadata: metadata }) })])
     await db.exec(`set local row_security = on; set local role ${identity.role}`)
     const result = await db.query<Record<string, unknown>>(sql)
     const success = { ok: true as const, rows: result.rows, affected: result.affectedRows ?? 0 }
