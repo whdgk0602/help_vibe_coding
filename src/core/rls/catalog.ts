@@ -1,5 +1,6 @@
 import type { PGlite } from '@electric-sql/pglite'
 import type { Operation } from './types'
+import { calls, mentionsMetadata, type MetadataFunction, withoutComments } from './metadata'
 
 export interface Column {
   name: string
@@ -53,6 +54,8 @@ export interface Catalog {
   unsafeViews: string[]
   /** 외부에서 호출할 수 있는 SECURITY DEFINER 함수 */
   definerFunctions: string[]
+  /** 직접, 또는 다른 함수를 거쳐 회원이 바꿀 수 있는 user_metadata를 보는 함수 */
+  metadataFunctions: MetadataFunction[]
 }
 
 const NOT_EXTENSION = (oid: string) =>
@@ -101,6 +104,13 @@ where p.pronamespace = 'public'::regnamespace and p.prosecdef and p.prorettype n
   and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))
 order by 1`
 
+const BODIES = `
+select n.nspname || '.' || p.proname as name, coalesce(nullif(p.prosrc, ''), pg_get_functiondef(p.oid)) as body
+from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_language l on l.oid = p.prolang
+where l.lanname in ('sql', 'plpgsql') and n.nspname not in ('pg_catalog', 'information_schema') and p.prokind = 'f'
+  and p.prorettype not in ('trigger'::regtype, 'event_trigger'::regtype) and ${NOT_EXTENSION('p.oid')}
+order by p.oid`
+
 interface RawTable {
   name: string
   rlsEnabled: boolean
@@ -125,7 +135,19 @@ export async function readCatalog(db: PGlite): Promise<Catalog> {
   for (const table of tables) table.owner = inferOwner(table, tables)
   for (const table of tables) table.owner ??= ownerViaParent(table, tables)
   const names = async (sql: string) => (await db.query<{ name: string }>(sql)).rows.map((row) => row.name)
-  return { tables, unsafeViews: await names(VIEWS), definerFunctions: await names(FUNCTIONS) }
+  return { tables, unsafeViews: await names(VIEWS), definerFunctions: await names(FUNCTIONS),
+    metadataFunctions: metadataFunctions((await db.query<MetadataFunction>(BODIES)).rows) }
+}
+
+function metadataFunctions(all: MetadataFunction[]): MetadataFunction[] {
+  const functions = all.map(({ name, body }) => ({ name, body: withoutComments(body) }))
+  return functions.flatMap((start) => {
+    const reached = new Set([start])
+    for (const { body } of reached)
+      for (const other of functions) if (calls(body, other.name.slice(other.name.indexOf('.') + 1))) reached.add(other)
+    const body = [...reached].map((f) => f.body).join('\n;\n')
+    return mentionsMetadata(body) ? [{ name: start.name, body }] : []
+  })
 }
 
 const OWNER_NAMES = ['user_id', 'owner_id', 'author_id', 'created_by', 'profile_id', 'userId', 'ownerId']
