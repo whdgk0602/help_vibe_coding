@@ -1,0 +1,17 @@
+{
+  "findings": [
+    {
+      "ruleId": "rls/read",
+      "table": "public.consultations",
+      "status": "reproduced"
+    },
+    {
+      "ruleId": "rls/write",
+      "table": "public.consultations",
+      "status": "reproduced"
+    }
+  ],
+  "fixable": [
+    "public.consultations"
+  ]
+}
