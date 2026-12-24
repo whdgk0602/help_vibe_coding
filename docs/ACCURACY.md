@@ -1,5 +1,30 @@
 # 정확도
 
+## 두 번째 평가 (현재 버전)
+
+첫 평가 뒤에 "공개한 것이거나 내 것" 정책의 빈틈을 고치고, 새 예제 10개(`fixtures/holdout-2`)로 다시 쟀다. 만든 방법은 첫 평가와 같다. 규칙을 먼저 커밋하고, SQL 실행 여부와 정답만 확인한 뒤 고정했다(`test: freeze second holdout set`). 첫 실행은 시간 제한에 걸려 점수 없이 멈췄고, 아무것도 바꾸지 않고 다시 돌려 처음 나온 수치를 적었다.
+
+| 수치 | 결과 |
+|---|---|
+| 재현율 | **78% (14/18)** |
+| 정밀도 | **100% (14/14)** |
+| 판정 불가 비율 | 0% (0/158) |
+| `확인 필요`가 정답인 항목 중 알린 것 | 95% (19/20) |
+
+놓친 취약점 4개:
+
+| 예제 | 실제 문제 | 점검 결과 | 이유 |
+|---|---|---|---|
+| `fitbook` | `user_metadata.role`을 `coach`로 바꾸면 모든 회원의 부상 정보를 읽고 고친다 (읽기, 수정 2개) | **통과** | 첫 평가와 같다. `user_metadata`를 바꿔 보지 않는다 |
+| `fitbook` | 남의 이름으로 예약을 추가한다 | 확인 필요 | 정책 조건에 맞는 행으로 추가에 성공했지만, 조건이 붙은 성공은 의도한 것일 수 있어 확인 필요로만 알린다 |
+| `maum-diary` | `next.config.mjs`의 `env`에 적은 비밀 키가 브라우저 코드에 들어간다 | 확인 필요 | 첫 평가와 같다. 하드코딩으로만 알린다 |
+
+그 밖에 `maum-diary`에서 공개한 일기의 댓글은 `확인 필요`여야 하는데 `통과`로 나왔다. 공개 여부가 다른 테이블에 있으면 시험하지 못한다. `clinic-reservation`에서는 middleware로 보호한 안전한 API 하나를 `확인 필요`로 알렸다.
+
+이 결과를 보고 규칙을 고치지 않았다. 아래는 고치기 전 버전으로 잰 첫 평가다.
+
+## 첫 평가
+
 2026-12-24에 잰 결과다. `재현됨`과 `확인됨`만 탐지로 세고, `확인 필요`는 따로 적는다.
 
 | 수치 | 최종 평가용 10개 | 개발용 20개 |
@@ -55,6 +80,7 @@
 ## 직접 재기
 
 ```bash
+node scripts/evaluate.mjs fixtures/holdout-2/vulnerable fixtures/holdout-2/safe
 node scripts/evaluate.mjs fixtures/holdout/vulnerable fixtures/holdout/safe
 node scripts/evaluate.mjs fixtures/vulnerable fixtures/safe
 ```
