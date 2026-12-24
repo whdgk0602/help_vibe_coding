@@ -8,6 +8,7 @@
 .list > li + li { border-top: 1px solid var(--line); }
 .title { font-size: 18px; font-weight: 600; text-underline-offset: 4px; }
 .meta { margin-top: 4px; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 2px 20px; color: var(--quiet); font-size: 14px; }
+.list > li:has(details) { align-items: start; }
 .item { min-width: 0; }
 .group { min-width: 0; }
 .group summary { cursor: pointer; }
