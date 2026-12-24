@@ -1,0 +1,10 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.client_profiles", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.client_profiles", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.bookings", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.trainers", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.reviews", "status": "needs_review" },
+    { "ruleId": "secrets/exposed", "file": "lib/supabase.ts", "status": "confirmed" }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.listings", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.trade_requests", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.trade_requests", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.shipping_addresses", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.shipping_addresses", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.shipping_addresses", "status": "reproduced" },
+    { "ruleId": "entry/no-auth", "file": "app/api/admin/reports/route.ts", "status": "needs_review" }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.dues_payments", "status": "reproduced" },
+    { "ruleId": "secrets/hardcoded", "file": "lib/supabase/admin.ts", "status": "needs_review" },
+    { "ruleId": "entry/no-auth", "file": "app/clubs/[clubId]/dues/actions.ts", "status": "needs_review" }
+  ]
+}

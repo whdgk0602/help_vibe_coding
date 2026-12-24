@@ -1,0 +1,12 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.diaries", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.diary_comments", "status": "needs_review" },
+    { "ruleId": "rls/insert", "table": "public.diary_comments", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.push_subscriptions", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.push_subscriptions", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.push_subscriptions", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": "next.config.mjs", "status": "confirmed" },
+    { "ruleId": "entry/no-auth", "file": "app/diary/[id]/page.tsx", "status": "needs_review" }
+  ]
+}
