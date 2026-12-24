@@ -1,0 +1,10 @@
+{
+  "findings": [
+    {
+      "ruleId": "secrets/exposed",
+      "file": "lib/db.ts",
+      "status": "confirmed"
+    }
+  ],
+  "fixable": []
+}

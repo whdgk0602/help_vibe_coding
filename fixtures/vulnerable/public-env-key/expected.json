@@ -1,0 +1,10 @@
+{
+  "findings": [
+    {
+      "ruleId": "secrets/exposed",
+      "file": ".env.local",
+      "status": "confirmed"
+    }
+  ],
+  "fixable": []
+}

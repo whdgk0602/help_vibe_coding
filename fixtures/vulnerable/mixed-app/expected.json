@@ -1,0 +1,32 @@
+{
+  "findings": [
+    {
+      "ruleId": "secrets/exposed",
+      "file": "components/profile.tsx",
+      "status": "confirmed"
+    },
+    {
+      "ruleId": "entry/no-auth",
+      "file": "app/api/profile/route.ts",
+      "status": "needs_review"
+    },
+    {
+      "ruleId": "rls/read",
+      "table": "public.profiles",
+      "status": "reproduced"
+    },
+    {
+      "ruleId": "rls/write",
+      "table": "public.profiles",
+      "status": "reproduced"
+    },
+    {
+      "ruleId": "rls/insert",
+      "table": "public.profiles",
+      "status": "reproduced"
+    }
+  ],
+  "fixable": [
+    "public.profiles"
+  ]
+}

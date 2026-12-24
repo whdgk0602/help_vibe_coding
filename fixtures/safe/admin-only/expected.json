@@ -1,0 +1,10 @@
+{
+  "findings": [
+    {
+      "ruleId": "rls/roster",
+      "table": "public.admins",
+      "status": "needs_review"
+    }
+  ],
+  "fixable": []
+}

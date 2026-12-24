@@ -1,3 +1,3 @@
-import { testFixtures } from '../helpers/fixtures'
+import { testFixtures } from '../helpers/test-fixtures'
 
 testFixtures('safe')

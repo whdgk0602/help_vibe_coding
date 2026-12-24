@@ -1,0 +1,10 @@
+{
+  "findings": [
+    {
+      "ruleId": "entry/no-auth",
+      "file": "app/posts/actions.ts",
+      "status": "needs_review"
+    }
+  ],
+  "fixable": []
+}
