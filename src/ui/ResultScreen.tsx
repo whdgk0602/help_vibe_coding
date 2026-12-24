@@ -82,7 +82,10 @@ function FindingList({ findings, opened }: { findings: Finding[]; opened?: Set<s
           {group.title === undefined ? <FindingLink finding={group.findings[0]!} /> : (
             <details className={styles.group} open={opened!.has(group.key)}
               onToggle={(event) => { if (event.currentTarget.open) opened!.add(group.key); else opened!.delete(group.key) }}>
-              <summary className={styles.title}>{group.title} {group.findings.length}개</summary>
+              <summary>
+                <span className={styles.title}>{group.title} {group.findings.length}개</span>
+                {group.findings[0]!.severity && <span className={styles.severity}>{SEVERITY_LABEL[group.findings[0]!.severity]}</span>}
+              </summary>
               <ul>{group.findings.map((finding) => <li key={finding.id}><FindingLink finding={finding} /></li>)}</ul>
             </details>
           )}

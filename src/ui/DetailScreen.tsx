@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { RULE_OPERATIONS } from '../core/rls/judge'
 import { type Actor, type AttackResult, type Finding, type Operation } from '../core/rls/types'
-import { type ResultState, verificationOf } from '../flow/state'
+import { type ResultState, rostersOf, verificationOf } from '../flow/state'
 import styles from './DetailScreen.module.css'
-import { ACTOR_LABEL, DISCLAIMER, failureReasons, OPERATION_LABEL, outcomeLabel, SEVERITY_LABEL } from './labels'
+import { ACTOR_LABEL, DISCLAIMER, failureReasons, OPERATION_LABEL, outcomeLabel, rosterNote, SEVERITY_LABEL, TESTED_ACTORS } from './labels'
 import { type PersonRow, PerspectiveSwitch, PerspectiveTable } from './PerspectiveTable'
 import { StatusBadge } from './StatusBadge'
 
@@ -33,7 +33,7 @@ export function DetailScreen({ finding, state, drafts, onEdit, onVerify, onToggl
   const mayBePublic = finding.status !== 'reproduced'
   const people = isRead ? toPeople(before) : undefined
   const peopleAfter = isRead && verified ? toPeople([...before, ...verified.after]) : undefined
-  const rosters = [...new Set((verified?.after ?? []).filter((a) => a.actor === 'userB' && a.roster).map((a) => a.roster!.replace('public.', '')))]
+  const rosters = rostersOf(verified?.after ?? [])
   const reasons = verified ? failureReasons(verified, before) : []
 
   // 결과는 버튼 아래에 생긴다. 버튼과 결과가 함께 보이게 옮긴다.
@@ -125,8 +125,8 @@ export function DetailScreen({ finding, state, drafts, onEdit, onVerify, onToggl
                     </>
                   )}
                   <Attempts caption="수정 전후 비교" operations={operations} before={before} after={verified.after} />
-                  {rosters.length > 0 && <p>{rosters.join(', ')} 명단에 있는 회원은 여전히 접근할 수 있습니다.</p>}
-                  <p className={styles.quiet}>비회원, 다른 회원, 본인으로만 시험했습니다. 관리자나 팀원의 접근은 앱에서 따로 확인하세요.</p>
+                  {rosters.length > 0 && <p>{rosterNote(rosters)}</p>}
+                  <p className={styles.quiet}>{TESTED_ACTORS}</p>
                 </section>
               )}
             </>

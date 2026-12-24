@@ -3,7 +3,7 @@ import type { Report } from '../core/report/markdown'
 import { sortFindings } from '../core/rls/judge'
 import type { SqlFile } from '../core/rls/migrate'
 import type { ScanResult, VerifyResult } from '../core/rls/scan'
-import type { Finding } from '../core/rls/types'
+import type { AttackResult, Finding } from '../core/rls/types'
 import { EngineError, type Step } from './protocol'
 
 export interface Project {
@@ -121,13 +121,18 @@ export function verificationOf(all: Record<string, Verification>, table: string,
   return all[table]?.sql === sql ? all[table] : undefined
 }
 
+/** 다시 공격했을 때 다른 회원에게 접근을 허용한 명단 */
+export const rostersOf = (attacks: AttackResult[]): string[] =>
+  [...new Set(attacks.flatMap((a) => (a.actor === 'userB' && a.roster ? [a.roster.replace('public.', '')] : [])))]
+
 /** 화면에 있는 수정 SQL과 그 SQL을 적용해 본 결과. 다른 SQL을 확인한 결과는 쓰지 않는다. */
 export function fixesOf(state: ResultState, drafts: Record<string, string>): Report['fixes'] {
   return Object.fromEntries(findingsOf(state).filter((f) => f.fix?.sql !== undefined).map((f) => {
     const table = f.id.slice(f.ruleId.length + 1)
     const sql = drafts[table] ?? f.fix!.sql!
     const verification = verificationOf(state.verifications, table, sql)
-    return [table, { sql, result: verification?.status !== 'done' ? 'untested' : verification.result.fixed ? 'fixed' : 'failed' }]
+    if (verification?.status !== 'done') return [table, { sql, result: 'untested', rosters: [] }]
+    return [table, { sql, result: verification.result.fixed ? 'fixed' : 'failed', rosters: rostersOf(verification.result.after) }]
   }))
 }
 

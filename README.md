@@ -6,7 +6,7 @@ Next.js와 Supabase로 만든 앱을 공개하기 전에, **다른 사람이 내
 
 ![점검 결과 화면. 재현된 문제가 심각한 순서로 나온다](docs/media/result.png)
 
-[시연 영상 (25초)](docs/media/demo.webm)
+[시연 영상 (약 30초)](docs/media/demo.webm)
 
 ## 쓰는 법
 
@@ -57,6 +57,8 @@ PostgreSQL을 WebAssembly로 만든 [PGlite](https://pglite.dev)에 Supabase의 
 - 이 결과는 모든 취약점을 찾거나 안전을 보장하지 않습니다.
 - `supabase/migrations`에 SQL이 있어야 합니다. 대시보드에서만 만든 테이블은 점검할 수 없습니다.
 - 비회원, 다른 회원, 본인으로만 시험합니다. 관리자나 팀원의 권한은 직접 확인해야 합니다.
+- "공개한 것이거나 내 것"처럼 묶은 정책(`is_public or user_id = auth.uid()`)은 공개 상태의 행을 시험하지 않아, 문제가 있어도 `통과`로 나올 수 있습니다.
+- 회원이 스스로 바꿀 수 있는 `user_metadata`를 믿는 정책도 찾지 못합니다.
 - 서버 코드는 로그인 확인이 있는지만 봅니다. 권한이 맞는지는 보지 않습니다.
 - 브라우저 테스트는 Windows의 Edge에서 했습니다.
 

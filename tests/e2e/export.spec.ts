@@ -48,11 +48,12 @@ test('비슷한 확인 필요 항목을 묶고, 상세에서 돌아와도 펼쳐
     'package.json': JSON.stringify({ name: 'many', dependencies: { next: '16.0.0' } }),
     ...Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`app/api/some-quite-long-segment-name/item-${i}/route.ts`, `export async function POST() { await db.from('a').insert({}) }`])),
   }))
-  const summary = page.getByText('로그인 확인을 살펴봐야 할 서버 코드 5개')
+  const summary = page.locator('summary', { hasText: '로그인 확인을 살펴봐야 할 서버 코드 5개' })
   await expect(summary).toBeVisible({ timeout: 40_000 })
   expect(await total(page, '확인 필요')).toBe('5')
   const links = page.getByRole('link', { name: 'POST에서 로그인 확인을 찾지 못했습니다' })
   await expect(links).toHaveCount(0)
+  await expect(page.getByRole('listitem').filter({ has: summary })).toContainText('심각도 중간')
   await summary.focus()
   await page.keyboard.press('Enter')
   await expect(links).toHaveCount(5)

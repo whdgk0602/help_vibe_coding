@@ -51,6 +51,7 @@ test('열 수 없는 파일은 이유를 알리고 같은 이름의 파일을 �
 
 test('키보드로 파일을 고르고, 점검하다 취소할 수 있다', async ({ page }) => {
   await page.goto('/')
+  await expect.poll(() => page.workers().length).toBe(1) // 화면이 준비되기를 기다린다.
   await page.getByRole('button', { name: UPLOAD }).focus()
   const chooser = page.waitForEvent('filechooser')
   await page.keyboard.press('Enter')
@@ -64,6 +65,7 @@ test('키보드로 파일을 고르고, 점검하다 취소할 수 있다', asyn
 
 test('끌어다 놓아 올린다', async ({ page }) => {
   await page.goto('/')
+  await expect.poll(() => page.workers().length).toBe(1) // 화면이 준비되기를 기다린다.
   const data = await page.evaluateHandle((bytes) => {
     const transfer = new DataTransfer()
     transfer.items.add(new File([new Uint8Array(bytes)], 'a.zip'))

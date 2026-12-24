@@ -17,6 +17,12 @@ test('심각도나 상태가 다르면 따로 묶고, 첫 항목의 자리를 �
   expect(groupFindings(findings).flatMap((g) => g.findings)).toHaveLength(findings.length)
 })
 
+test('묶을 수 있는 모든 규칙에 알아볼 수 있는 이름이 있다', () => {
+  for (const rule of ['rls/read', 'rls/write', 'rls/insert', 'rls/roster', 'rls/definer', 'rls/view', 'rls/no-policy', 'rls/policy-error', 'secrets/public-name', 'secrets/hardcoded', 'entry/no-auth'])
+    expect(shape(many(4, rule, 'needs_review', 'high'))[0]![0], rule).not.toBe('비슷한 항목')
+  expect(shape(many(4, 'secrets/hardcoded', 'needs_review'))).toEqual([['비밀 키가 적힌 곳', 4]])
+})
+
 test('재현됨과 확인됨은 묶지 않는다', () => {
   expect(shape(many(5, 'rls/read', 'reproduced', 'high'))).toHaveLength(5)
   expect(shape(many(5, 'secrets/exposed', 'confirmed', 'high'))).toHaveLength(5)
