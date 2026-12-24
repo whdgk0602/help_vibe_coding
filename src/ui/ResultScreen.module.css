@@ -4,15 +4,20 @@
 .counts div { display: flex; align-items: center; gap: 10px; }
 .counts dd { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .list { list-style: none; border-radius: 14px; background: var(--surface); overflow: hidden; }
-.list li { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 4px 20px; padding: 18px 24px; }
-.list li + li { border-top: 1px solid var(--line); }
+.list > li { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 4px 20px; padding: 18px 24px; }
+.list > li + li { border-top: 1px solid var(--line); }
 .title { font-size: 18px; font-weight: 600; text-underline-offset: 4px; }
-.meta { grid-column: 2; display: flex; flex-wrap: wrap; gap: 2px 20px; color: var(--quiet); font-size: 14px; }
+.meta { margin-top: 4px; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 2px 20px; color: var(--quiet); font-size: 14px; }
+.item { min-width: 0; }
+.group { min-width: 0; }
+.group summary { cursor: pointer; }
+.group ul { display: grid; gap: 16px; margin-top: 16px; padding: 0; list-style: none; }
+.group li .title { font-size: 16px; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; }
 .fold summary { padding: 12px 0; font-weight: 600; cursor: pointer; }
 .error { padding: 12px 16px; border-left: 4px solid var(--breach); background: var(--breach-wash); }
 .quiet { color: var(--quiet); }
 .failures { padding-left: 20px; font-size: 14px; }
 @media (max-width: 640px) {
-  .list li { grid-template-columns: minmax(0, 1fr); padding: 16px; }
-  .meta { grid-column: 1; }
+  .list > li { grid-template-columns: minmax(0, 1fr); padding: 16px; }
 }

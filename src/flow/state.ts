@@ -1,4 +1,5 @@
 import { AnalyzeError, type AnalyzeErrorKind } from '../core/errors'
+import type { Report } from '../core/report/markdown'
 import { sortFindings } from '../core/rls/judge'
 import type { SqlFile } from '../core/rls/migrate'
 import type { ScanResult, VerifyResult } from '../core/rls/scan'
@@ -118,6 +119,16 @@ export const findingsOf = ({ project, scan }: Pick<ResultState, 'project' | 'sca
 /** 화면에 있는 SQL을 검증한 결과만 돌려준다. */
 export function verificationOf(all: Record<string, Verification>, table: string, sql: string | undefined): Verification | undefined {
   return all[table]?.sql === sql ? all[table] : undefined
+}
+
+/** 화면에 있는 수정 SQL과 그 SQL을 적용해 본 결과. 다른 SQL을 확인한 결과는 쓰지 않는다. */
+export function fixesOf(state: ResultState, drafts: Record<string, string>): Report['fixes'] {
+  return Object.fromEntries(findingsOf(state).filter((f) => f.fix?.sql !== undefined).map((f) => {
+    const table = f.id.slice(f.ruleId.length + 1)
+    const sql = drafts[table] ?? f.fix!.sql!
+    const verification = verificationOf(state.verifications, table, sql)
+    return [table, { sql, result: verification?.status !== 'done' ? 'untested' : verification.result.fixed ? 'fixed' : 'failed' }]
+  }))
 }
 
 export function counts(findings: Finding[]) {

@@ -1,20 +1,42 @@
+import { fileName, toMarkdown } from '../core/report/markdown'
 import type { Finding } from '../core/rls/types'
-import { counts, findingsOf, type ResultState } from '../flow/state'
+import { groupFindings } from '../flow/groups'
+import { counts, findingsOf, fixesOf, type ResultState } from '../flow/state'
 import { DISCLAIMER, SEVERITY_LABEL } from './labels'
 import styles from './ResultScreen.module.css'
 import { StatusBadge } from './StatusBadge'
 
-export function ResultScreen({ state, onRestart }: { state: ResultState; onRestart: () => void }) {
+interface Props {
+  state: ResultState
+  drafts: Record<string, string>
+  /** 펼친 묶음. 상세를 보고 돌아와도 그대로 둔다. */
+  opened: Set<string>
+  onRestart: () => void
+}
+
+export function ResultScreen({ state, drafts, opened, onRestart }: Props) {
   const { failures } = state.scan
   const { notes = [] } = state.project
   const findings = findingsOf(state)
   const total = counts(findings)
   const passed = findings.filter((f) => f.status === 'passed')
+  const save = () => {
+    const date = new Date().toLocaleDateString('sv-SE')
+    const text = toMarkdown({ project: state.project.name, date, findings, failures, notes, fixes: fixesOf(state, drafts) })
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(new Blob([text], { type: 'text/markdown' }))
+    link.download = fileName(state.project.name, date)
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 10_000)
+  }
   return (
     <div className={styles.screen}>
       <div className={styles.head}>
         <h1 tabIndex={-1}>{state.project.name} 점검 결과</h1>
-        <button onClick={onRestart}>처음으로</button>
+        <div className={styles.actions}>
+          <button aria-disabled={state.rescanning} onClick={() => { if (!state.rescanning) save() }}>Markdown으로 저장</button>
+          <button onClick={onRestart}>처음으로</button>
+        </div>
       </div>
       <dl className={styles.counts} data-testid="counts">
         <div><dt><StatusBadge status="reproduced" /></dt><dd>{total.reproduced}</dd></div>
@@ -24,7 +46,7 @@ export function ResultScreen({ state, onRestart }: { state: ResultState; onResta
         <div><dt><StatusBadge status="inconclusive" /></dt><dd>{total.inconclusive}</dd></div>
       </dl>
       {state.error && <p role="alert" className={styles.error}>{state.error}</p>}
-      <FindingList findings={findings.filter((f) => f.status !== 'passed')} />
+      <FindingList findings={findings.filter((f) => f.status !== 'passed')} opened={opened} />
       {passed.length > 0 && (
         <details className={styles.fold}>
           <summary>통과한 점검 {passed.length}개 보기</summary>
@@ -50,20 +72,34 @@ export function ResultScreen({ state, onRestart }: { state: ResultState; onResta
   )
 }
 
-function FindingList({ findings }: { findings: Finding[] }) {
+function FindingList({ findings, opened }: { findings: Finding[]; opened?: Set<string> }) {
   if (findings.length === 0) return <p>이 점검에서 문제로 나온 항목이 없습니다.</p>
   return (
     <ul className={styles.list}>
-      {findings.map((finding) => (
-        <li key={finding.id}>
-          <StatusBadge status={finding.status} />
-          <a className={styles.title} href={`#${encodeURIComponent(finding.id)}`}>{finding.title}</a>
-          <p className={styles.meta}>
-            {finding.severity && <span>{SEVERITY_LABEL[finding.severity]}</span>}
-            {finding.location && <span>{finding.location.file.split('/').pop()} {finding.location.line}번째 줄</span>}
-          </p>
+      {(opened ? groupFindings(findings) : findings.map((f) => ({ key: f.id, title: undefined, findings: [f] }))).map((group) => (
+        <li key={group.key}>
+          <StatusBadge status={group.findings[0]!.status} />
+          {group.title === undefined ? <FindingLink finding={group.findings[0]!} /> : (
+            <details className={styles.group} open={opened!.has(group.key)}
+              onToggle={(event) => { if (event.currentTarget.open) opened!.add(group.key); else opened!.delete(group.key) }}>
+              <summary className={styles.title}>{group.title} {group.findings.length}개</summary>
+              <ul>{group.findings.map((finding) => <li key={finding.id}><FindingLink finding={finding} /></li>)}</ul>
+            </details>
+          )}
         </li>
       ))}
     </ul>
+  )
+}
+
+function FindingLink({ finding }: { finding: Finding }) {
+  return (
+    <div className={styles.item}>
+      <a className={styles.title} href={`#${encodeURIComponent(finding.id)}`}>{finding.title}</a>
+      <p className={styles.meta}>
+        {finding.severity && <span>{SEVERITY_LABEL[finding.severity]}</span>}
+        {finding.location && <span>{finding.location.file} {finding.location.line}번째 줄</span>}
+      </p>
+    </div>
   )
 }

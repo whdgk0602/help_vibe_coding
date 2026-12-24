@@ -25,6 +25,7 @@ export function App() {
   const [state, dispatch] = useReducer(reducer, { screen: 'start' })
   /** 테이블별로 사용자가 고친 수정 SQL */
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const openedGroups = useRef(new Set<string>())
   const engine = useRef<EngineClient | null>(null)
   const reading = useRef<{ cancel: () => void } | null>(null)
   const main = useRef<HTMLElement>(null)
@@ -83,6 +84,7 @@ export function App() {
 
   const start = () => {
     clearHash()
+    openedGroups.current.clear()
     setDrafts({})
     dispatch({ type: 'started', project: marketExample })
     void run(marketExample, [])
@@ -90,6 +92,7 @@ export function App() {
 
   const upload = async (file: File) => {
     clearHash()
+    openedGroups.current.clear()
     setDrafts({})
     dispatch({ type: 'reading' })
     const task = analyzeZip(file, createCodeWorker, (step) => dispatch({ type: 'progressed', step }))
@@ -142,7 +145,7 @@ export function App() {
             dispatch({ type: 'cancelled' })
           }} />
         )}
-        {state.screen === 'result' && !finding && <ResultScreen state={state} onRestart={restart} />}
+        {state.screen === 'result' && !finding && <ResultScreen state={state} drafts={drafts} opened={openedGroups.current} onRestart={restart} />}
         {state.screen === 'result' && finding && (
           <DetailScreen key={finding.id} finding={finding} state={state} drafts={drafts}
             onEdit={(table, sql) => {
