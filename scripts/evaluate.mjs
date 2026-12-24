@@ -18,7 +18,8 @@ if (first === '--one') {
   const { checkFixture, readExpected } = await load('/tests/helpers/fixtures.ts')
   const folder = resolve(rest[0])
   const { findings } = await checkFixture(folder)
-  console.log(JSON.stringify({ expected: readExpected(folder), findings }))
+  // Windows에서는 파이프 출력이 비동기라서 다 보낸 뒤에 끝낸다.
+  await new Promise((sent) => process.stdout.write(`${JSON.stringify({ expected: readExpected(folder), findings })}\n`, sent))
   process.exit(0)
 }
 
@@ -26,7 +27,10 @@ const runOne = (folder) => new Promise((done, fail) => {
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--one', folder], { stdio: ['ignore', 'pipe', 'inherit'] })
   let out = ''
   child.stdout.on('data', (data) => { out += data })
-  child.on('close', (code) => (code === 0 ? done(JSON.parse(out.trim().split('\n').at(-1))) : fail(new Error(`${folder} 점검 실패`))))
+  // Windows의 Node는 종료하다가 오류를 낼 때가 있다. 결과를 온전히 받았으면 종료 코드는 보지 않는다.
+  child.on('close', () => {
+    try { done(JSON.parse(out.trim().split('\n').at(-1))) } catch { fail(new Error(`${folder} 점검 실패`)) }
+  })
 })
 
 const folders = [first, ...rest].flatMap((root) => readdirSync(root).sort().map((name) => ({ name: `${root.split(/[\\/]/).filter(Boolean).at(-1)}/${name}`, folder: join(root, name) })))
