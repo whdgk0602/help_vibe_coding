@@ -8,6 +8,7 @@ import { EngineError } from '../flow/protocol'
 import { errorMessage, findingsOf, type Project, reducer, type ResultState, unscanned } from '../flow/state'
 import styles from './App.module.css'
 import { DetailScreen } from './DetailScreen'
+import { Logo } from './Icon'
 import { ProgressScreen } from './ProgressScreen'
 import { ResultScreen } from './ResultScreen'
 import { StartScreen } from './StartScreen'
@@ -135,7 +136,10 @@ export function App() {
 
   return (
     <div className={styles.page}>
-      <header className={styles.brand}>뚫어봄</header>
+      <header className={styles.header}>
+        <div className={styles.brand}><Logo />뚫어봄</div>
+        {finding && <button data-small onClick={() => history.back()}>결과로 돌아가기</button>}
+      </header>
       <main ref={main}>
         {state.screen === 'start' && <StartScreen error={state.error} canRetry={!state.fromUpload} onStart={start} onUpload={(file) => void upload(file)} />}
         {state.screen === 'progress' && (

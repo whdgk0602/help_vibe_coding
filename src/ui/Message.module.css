@@ -1,0 +1,5 @@
+.message { display: flex; gap: 12px; align-items: flex-start; padding: 16px 18px; border-radius: 14px; font-size: 17px; font-weight: 700; line-height: 1.5; }
+.message svg { margin-top: 2px; }
+.message ul { font-size: 16px; font-weight: 500; }
+.breach { background: var(--breach-wash); color: var(--breach); }
+.held { background: #fff; color: var(--held); }

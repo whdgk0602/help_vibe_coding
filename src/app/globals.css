@@ -1,16 +1,24 @@
 :root {
-  --ground: #edf1f7;
-  --surface: #ffffff;
-  --ink: #16243d;
-  --quiet: #55607a;
-  --line: #c9d2e0;
-  --action: #2747a8;
-  --breach: #b3261e;
-  --breach-wash: #fbe9e7;
-  --held: #1c6b50;
-  --held-wash: #e4f2ec;
-  --review: #7a4e00;
-  --mono: 'Cascadia Mono', Consolas, Menlo, 'Pretendard Variable', 'Malgun Gothic', monospace;
+  --ground: #ffffff;
+  --mint: #ddf1ee;
+  --code: #f4f8f8;
+  --ink: #14262a;
+  --quiet: #4c6064;
+  --quiet-mint: #35494d;
+  --line: #e2eaea;
+  --action: #0a766d;
+  --action-deep: #075a53;
+  --breach: #bc2f1d;
+  --breach-wash: #fdede9;
+  --breach-line: #fbddd6;
+  --held: #0a6a4c;
+  --review: #7d4a00;
+  --review-wash: #fff1d6;
+  --unknown: #3e4855;
+  --member-a: #ffe3b8;
+  --member-b: #cfe0ff;
+  --sans: 'Wanted Sans Variable', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
+  --mono: 'IBM Plex Mono', 'Wanted Sans Variable', 'Apple SD Gothic Neo', 'Malgun Gothic', monospace;
   color-scheme: light;
 }
 
@@ -20,37 +28,58 @@ body {
   margin: 0;
   background: var(--ground);
   color: var(--ink);
-  font: 400 16px/1.6 'Pretendard Variable', Pretendard, 'Malgun Gothic', sans-serif;
+  font: 400 16px/1.65 var(--sans);
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
 
-h1, h2, h3, p, ul, ol, dl, dd, figure { margin: 0; padding: 0; }
-h1 { font-size: 32px; font-weight: 700; line-height: 1.3; letter-spacing: -0.02em; text-wrap: balance; }
+h1, h2, p, ul, ol, dl, dd, fieldset { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+h1 { font-size: clamp(28px, 3.1vw, 40px); font-weight: 800; line-height: 1.3; letter-spacing: -0.03em; text-wrap: balance; }
 h1:focus { outline: none; }
-h2 { font-size: 20px; font-weight: 700; line-height: 1.4; }
-h3 { font-size: 16px; font-weight: 700; }
+h2 { font-size: 20px; font-weight: 700; line-height: 1.4; letter-spacing: -0.02em; }
 
 button, input, textarea { font: inherit; color: inherit; }
 
 button {
-  min-height: 44px;
-  padding: 8px 20px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 54px;
+  padding: 0 24px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--mint);
+  color: var(--action-deep);
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.3;
   cursor: pointer;
+  transition: background 150ms, transform 100ms;
 }
-button:hover:not(:disabled) { border-color: var(--action); }
-button:disabled, [aria-disabled='true'] { color: var(--quiet); cursor: progress; }
-button[data-primary] { border-color: var(--action); background: var(--action); color: #fff; }
-button[data-primary]:hover:not(:disabled) { background: #1d3787; }
-button[data-primary]:disabled, button[data-primary][aria-disabled='true'] { border-color: var(--quiet); background: var(--quiet); color: #fff; }
+button:hover { background: #c0e0dc; }
+button:active { transform: scale(0.98); }
+button[data-small] { min-height: 44px; padding: 0 16px; border-radius: 12px; font-size: 15px; }
+button[data-white] { background: #fff; }
+button[data-white]:hover { background: #f1faf8; }
+button[data-primary] { background: var(--action); color: #fff; }
+button[data-primary]:hover { background: var(--action-deep); }
+button[aria-disabled='true'] { background: #e9eeee; color: #5a686b; cursor: progress; }
+button[data-primary][aria-disabled='true'] { background: #4e6266; color: #fff; }
 
-a { color: var(--action); }
-:focus-visible { outline: 3px solid var(--action); outline-offset: 2px; }
+summary { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 17px; font-weight: 700; list-style: none; cursor: pointer; }
+summary::-webkit-details-marker { display: none; }
+summary:hover { color: var(--action-deep); }
+summary svg { transition: transform 160ms ease-out; }
+details[open] > summary svg { transform: rotate(180deg); }
+
+svg { display: block; flex: none; }
+:focus-visible { outline: 3px solid var(--action); outline-offset: 3px; }
 
 @media (max-width: 640px) {
-  h1 { font-size: 26px; }
+  button[data-primary], button[data-wide] { flex: 1 1 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  button, summary svg { transition: none; }
 }

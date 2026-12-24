@@ -1,6 +1,16 @@
-.screen { display: grid; gap: 28px; justify-items: start; max-width: 560px; }
-.steps { display: grid; gap: 4px; width: 100%; list-style: none; }
-.steps li { display: flex; justify-content: space-between; padding: 14px 18px; border-radius: 8px; color: var(--quiet); }
-.steps li[aria-current] { background: var(--surface); color: var(--ink); font-weight: 700; }
-.done { color: var(--held); }
+.screen { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 32px 56px; padding: clamp(24px, 4.4vw, 56px); border-radius: 32px; background: var(--mint); }
+.title { flex: 1 1 260px; display: flex; flex-direction: column; gap: 24px; align-items: flex-start; min-width: 0; }
+.steps { flex: 1.3 1 280px; min-width: 0; border-radius: 24px; background: #fff; box-shadow: 0 24px 60px -28px rgb(10 70 66 / 40%); overflow: clip; }
+.steps li { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; gap: 6px 14px; align-items: center; min-height: 66px; padding: 10px 24px; color: var(--quiet); font-size: 17px; font-weight: 500; }
+.steps li + li { border-top: 1px solid var(--line); }
+.steps b { font-weight: 700; font-variant-numeric: tabular-nums; }
+.steps .done { color: var(--ink); }
+.steps li[aria-current] { color: var(--ink); font-weight: 700; }
+.done b, .steps li > svg { color: var(--action); }
+.steps li:not([aria-current], .done) > svg { color: inherit; }
+.track { grid-column: 2 / 4; height: 8px; border-radius: 8px; background: var(--mint); overflow: clip; }
+.track span { display: block; height: 100%; border-radius: 8px; background: var(--action); transform-origin: left; }
 .live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (max-width: 640px) {
+  .steps li { grid-template-columns: 24px minmax(0, 1fr) auto; padding: 10px 18px; }
+}

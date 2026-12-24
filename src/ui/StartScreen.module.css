@@ -1,14 +1,16 @@
-.layout { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 56px; align-items: center; min-height: 60vh; }
-.intro { display: grid; gap: 20px; justify-items: start; }
-.intro h1 { font-size: 44px; }
-.lead { font-size: 18px; }
-.actions { display: flex; flex-wrap: wrap; gap: 12px; }
-.quiet { color: var(--quiet); }
-.error { width: 100%; padding: 12px 16px; border-left: 4px solid var(--breach); background: var(--breach-wash); }
-.demo { display: grid; gap: 16px; justify-items: start; padding: 24px; border-radius: 14px; background: var(--surface); }
-.demo > div { width: 100%; }
-@media (max-width: 860px) {
-  .layout { grid-template-columns: minmax(0, 1fr); gap: 32px; min-height: 0; }
-  .intro h1 { font-size: 32px; }
-  .demo { padding: 16px; }
-}
+.layout { display: flex; flex-direction: column; gap: 34px; }
+.intro { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 28px 48px; padding-top: 12px; }
+.words { flex: 1 1 300px; display: flex; flex-direction: column; gap: 18px; min-width: 0; max-width: 640px; }
+.words h1 { font-size: clamp(34px, 4.4vw, 56px); line-height: 1.22; }
+.lead { max-width: 560px; color: var(--quiet); font-size: 18px; }
+.start { flex: 0 1 auto; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.quiet { color: var(--quiet); font-size: 15px; }
+
+/* 끄는 동안 아래 내용은 그대로 두고 덮기만 한다. 떼면 화면이 깜빡이지 않게 마우스도 통과시킨다. */
+.overlay { position: fixed; inset: 0; z-index: 1; display: flex; padding: 102px clamp(20px, 5vw, 64px) 56px; background: var(--ground); pointer-events: none; }
+.drop { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; padding: 32px 24px; border-radius: 32px; background: var(--mint); outline: 3px dashed var(--action); outline-offset: -14px; text-align: center; }
+.drop p { font-size: clamp(24px, 2.8vw, 36px); font-weight: 800; line-height: 1.35; letter-spacing: -0.03em; }
+.drop .promise { padding: 0 16px; color: var(--quiet-mint); font-size: 17px; font-weight: 400; line-height: 1.65; letter-spacing: 0; text-wrap: balance; }
+.file { display: flex; align-items: center; justify-content: center; width: 96px; height: 96px; border-radius: 28px; background: #fff; color: var(--action); box-shadow: 0 18px 40px -16px rgb(10 70 66 / 35%); }
+.layout section h2 { font-size: clamp(22px, 2.2vw, 28px); }

@@ -1,4 +1,6 @@
-import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css'
+import '@fontsource/ibm-plex-mono/latin-400.css'
+import '@fontsource/ibm-plex-mono/latin-600.css'
+import 'wanted-sans/fonts/webfonts/variable/split/WantedSansVariable.css'
 import './globals.css'
 import type { Metadata } from 'next'
 import type { ReactNode } from 'react'
