@@ -1,0 +1,12 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.subscribers", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.subscribers", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.subscribers", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.newsletters", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.issues", "status": "needs_review" },
+    { "ruleId": "secrets/exposed", "file": "lib/config.ts", "status": "confirmed" },
+    { "ruleId": "entry/no-auth", "file": "app/api/subscribe/route.ts", "status": "needs_review" },
+    { "ruleId": "entry/no-auth", "file": "app/dashboard/subscribers/page.tsx", "status": "needs_review" }
+  ]
+}

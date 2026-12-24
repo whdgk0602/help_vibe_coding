@@ -1,0 +1,11 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.patients", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.appointments", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.appointments", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.appointments", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.clinic_hours", "status": "needs_review" },
+    { "ruleId": "secrets/exposed", "file": "public/booking-widget.js", "status": "confirmed" },
+    { "ruleId": "entry/no-auth", "file": "app/api/reminders/route.ts", "status": "needs_review" }
+  ]
+}

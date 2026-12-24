@@ -1,0 +1,7 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.expenses", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.expense_comments", "status": "needs_review" },
+    { "ruleId": "rls/insert", "table": "public.expense_comments", "status": "reproduced" }
+  ]
+}

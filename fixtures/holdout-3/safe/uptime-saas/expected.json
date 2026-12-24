@@ -1,0 +1,5 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.plans", "status": "needs_review" }
+  ]
+}

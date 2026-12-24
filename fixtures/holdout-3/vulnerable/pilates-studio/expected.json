@@ -1,0 +1,10 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.profiles", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.passes", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.passes", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.passes", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.classes", "status": "needs_review" },
+    { "ruleId": "secrets/hardcoded", "file": "scripts/import-passes.mjs", "status": "needs_review" }
+  ]
+}

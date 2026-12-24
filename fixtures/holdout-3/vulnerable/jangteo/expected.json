@@ -1,0 +1,11 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.profiles", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.listings", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.orders", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.orders", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.orders", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": ".env.local", "status": "confirmed" },
+    { "ruleId": "entry/no-auth", "file": "src/app/api/payments/webhook/route.ts", "status": "needs_review" }
+  ]
+}
