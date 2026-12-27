@@ -20,7 +20,7 @@ export function failureReasons(result: VerifyResult, before: AttackResult[]): st
   return [
     !result.attacksBlocked && open.length > 0 && `여전히 뚫립니다: ${list(open.map((a) => a.operation))}`,
     !result.attacksBlocked && failed.length > 0 && `오류가 나서 막혔는지 확인하지 못했습니다: ${list(failed.map((a) => a.operation))}`,
-    result.lostAccess.length > 0 && `본인이 못 쓰게 됐습니다: ${list(result.lostAccess)}`,
+    result.lostAccess.length > 0 && `본인이 못 쓰게 됐습니다: ${list(result.lostAccess)}${result.lostTables ? ` (${result.lostTables.map((name) => name.replace('public.', '')).join(', ')})` : ''}`,
     result.newlyExposed.length > 0 &&
       `새로 열렸습니다: ${result.newlyExposed.map((e) => `${ACTOR_LABEL[e.actor]} ${OPERATION_LABEL[e.operation]}`).join(', ')}`,
   ].filter((reason) => reason !== false)

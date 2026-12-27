@@ -1,10 +1,11 @@
 import type { PGlite } from '@electric-sql/pglite'
-import type { Catalog, TableInfo } from './catalog'
+import type { Catalog, Policy, TableInfo } from './catalog'
 import { clauseOf, openBranches, openPolicies, policiesFor, stateFor } from './policy'
 import { type Claims, metadataClaims, type MetadataFunction, trustingPolicies } from './metadata'
 import type { Count } from './migrate'
+import { type Promotion, type Promotions, promotionsFor, permitted } from './promotion'
 import { grantsPrivilege, leaveRoster, removeRival, type Row, type SeedResult, type SeedTable } from './seed'
-import { type RunResult, runAs } from './session'
+import { type First, type RunResult, runAs } from './session'
 import { ident, literal, tableSql } from './sql'
 import { type Actor, type AttackResult, type Operation, USER_A, USER_B } from './types'
 
@@ -19,14 +20,15 @@ interface Roster {
   leave: Record<'userA' | 'userB', string>
 }
 
-/** 준비된 테이블을 모두 공격한다. only를 주면 그 테이블만 공격한다. */
-export async function attackAll(db: PGlite, catalog: Catalog, seeded: SeedResult, only?: string, onCount?: Count): Promise<AttackResult[]> {
+/** 준비된 테이블을 모두 공격한다. only를 주면 그 테이블들만 공격한다. */
+export async function attackAll(db: PGlite, catalog: Catalog, seeded: SeedResult, promotions: Promotions, only?: Set<string>, onCount?: Count): Promise<AttackResult[]> {
   const rosters = await findRosters(db, catalog, seeded)
   const results: AttackResult[] = []
   for (const [i, table] of catalog.tables.entries()) {
     onCount?.(i + 1, catalog.tables.length)
     const rows = seeded.tables.get(table.name)
-    if (rows && (!only || table.name === only)) results.push(...(await attackTable(db, table, rows, rosters, catalog.metadataFunctions)))
+    if (rows && (!only || only.has(table.name)))
+      results.push(...(await attackTable(db, table, rows, rosters, catalog.metadataFunctions, (operation) => promotionsFor(table, operation, catalog, promotions))))
   }
   return results
 }
@@ -54,8 +56,10 @@ const contextFor = (db: PGlite, table: TableInfo, seed: SeedTable, actor: Actor,
  * 회원은 권한 명단에 없는 상태로 시도한다. 그래야 정상적인 관리자 정책을 뚫린 것으로 오해하지 않는다.
  * 막혔다면 명단에 넣고 다시 시도해 roster로 표시한다.
  * 정책이 user_metadata를 믿으면 B가 자기 값을 바꾼 상태로도 시도해 metadata로 표시한다.
+ * 그래도 막히면 B가 자기 행의 권한 값을 바꾼 뒤 시도해 promoted로 표시한다.
  */
-export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable, rosters: Roster[] = [], functions: MetadataFunction[] = []): Promise<AttackResult[]> {
+export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable, rosters: Roster[] = [], functions: MetadataFunction[] = [],
+  promotions: (operation: Operation) => Promotion[] = () => []): Promise<AttackResult[]> {
   const results: AttackResult[] = []
   for (const actor of ACTORS) {
     // A를 명단에서 찾아야 소유자가 정해지는 테이블이면 A는 명단에 남는다.
@@ -77,8 +81,9 @@ export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable,
           }
         }
       }
-      if (actor === 'userB' && !main.some((r) => r.outcome === 'allowed' && !r.blind && !r.condition && !r.roster))
-        main.push(...(await withMetadata(context, operation, run, functions)))
+      const closed = () => actor === 'userB' && !main.some((r) => r.outcome === 'allowed' && !r.blind && !r.condition && !r.roster)
+      if (closed()) main.push(...(await withMetadata(context, operation, run, functions)))
+      if (closed()) main.push(...(await withPromotion(context, operation, run, promotions(operation))))
       results.push(...main)
     }
   }
@@ -125,18 +130,35 @@ async function withMetadata(context: Context, operation: Operation, run: Attempt
   const { table } = context
   const { candidates } = metadataClaims(table, operation, functions)
   if (candidates.length === 0) return []
-  const clauses = trustingPolicies(table, operation, functions).flatMap((policy) => clauseOf(policy, operation) ?? [])
-  const states = clauses.flatMap((clause) => {
-    const changed = inState(context, clause)
-    return changed ? [{ clause, changed }] : []
-  })
-  for (const { clause, changed } of [{ clause: undefined, changed: context }, ...states]) {
+  for (const { clause, changed } of statesFor(context, operation, trustingPolicies(table, operation, functions))) {
     for (const claims of candidates) {
       const success = (await run(claiming(changed, claims, operation))).find((r) => r.outcome === 'allowed' && !r.blind)
       if (success) return [{ ...success, metadata: described(claims), ...(clause && { condition: clause }) }]
     }
   }
   return []
+}
+
+/** B가 자기 행의 권한 값을 스스로 바꾼 뒤 다시 시도한다. */
+async function withPromotion(context: Context, operation: Operation, run: Attempt, promotions: Promotion[]): Promise<AttackResult[]> {
+  if (promotions.length === 0) return []
+  for (const { clause, changed } of statesFor(context, operation, policiesFor(context.table, operation))) {
+    for (const { setup, first, promoted } of promotions) {
+      const success = (await run({ ...changed, members: changed.members + setup, first })).find((r) => r.outcome === 'allowed' && !r.blind)
+      if (success) return [{ ...success, promoted, ...(clause && { condition: clause }) }]
+    }
+  }
+  return []
+}
+
+/** 있는 그대로, 그리고 정책 식마다 A의 행을 그 식에 맞는 상태로 바꾼 공격 준비 */
+function statesFor(context: Context, operation: Operation, policies: Policy[]): { clause?: string; changed: Context }[] {
+  const states = policies.flatMap((policy) => {
+    const clause = clauseOf(policy, operation)
+    const changed = clause === null ? undefined : inState(context, clause)
+    return clause !== null && changed ? [{ clause, changed }] : []
+  })
+  return [{ changed: context }, ...states]
 }
 
 /** 회원이 updateUser로 바꾸면 JWT와 auth.users가 함께 바뀐다. */
@@ -173,9 +195,11 @@ interface Context {
   setup: string
   /** 행위자가 스스로 바꾼 user_metadata */
   metadata?: Record<string, unknown>
+  /** 행위자가 공격 직전에 하는 일 */
+  first?: First
 }
 
-const execute = ({ db, actor, metadata }: Context, sql: string, setup?: string, check?: string) => runAs(db, actor, sql, setup, check, metadata)
+const execute = ({ db, actor, metadata, first }: Context, sql: string, setup?: string, check?: string) => runAs(db, actor, sql, setup, check, { metadata, first })
 
 function matchRow(table: TableInfo, row: Row): string {
   const names = table.primaryKey.length > 0 ? table.primaryKey : table.columns.map((column) => column.name)
@@ -192,13 +216,7 @@ function result(context: Context, operation: Operation, run: RunResult, hits: nu
   return { ...base, outcome: run.code === '42501' ? 'blocked' : 'error', affectedRows: 0, code: run.code, message: run.message }
 }
 
-async function permittedColumns({ db, table, actor }: Context, privilege: 'select' | 'update'): Promise<string[]> {
-  const role = actor === 'anon' ? 'anon' : 'authenticated'
-  const { rows } = await db.query<{ name: string }>(
-    `select attname as name from pg_attribute where attrelid = ${literal(tableSql(table.name))}::regclass and attnum > 0
-       and not attisdropped and has_column_privilege('${role}', attrelid, attnum, '${privilege}') order by attnum`)
-  return rows.map((row) => row.name)
-}
+const permittedColumns = ({ db, table, actor }: Context, privilege: 'select' | 'update') => permitted(db, table, privilege, actor === 'anon' ? 'anon' : 'authenticated')
 
 async function select(context: Context): Promise<AttackResult[]> {
   const columns = await permittedColumns(context, 'select')

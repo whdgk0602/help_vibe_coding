@@ -110,7 +110,7 @@ function* outside(text: string): Generator<{ token: string; at: number; depth: n
   }
 }
 
-function splitAt(text: string, word: 'and' | 'or'): string[] {
+export function splitAt(text: string, word: 'and' | 'or'): string[] {
   const parts: string[] = []
   let from = 0
   for (const { token, at, depth } of outside(text)) {
@@ -122,7 +122,7 @@ function splitAt(text: string, word: 'and' | 'or'): string[] {
 }
 
 /** 식 전체를 감싼 괄호를 벗긴다. */
-function unwrap(clause: string): string {
+export function unwrap(clause: string): string {
   const text = clause.trim()
   const opened: number[] = []
   const closedAt = new Map<number, number>()

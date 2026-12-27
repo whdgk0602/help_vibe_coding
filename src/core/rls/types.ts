@@ -28,6 +28,14 @@ export interface AttackResult {
   condition?: string
   /** 회원이 자기 user_metadata를 이 값으로 바꿨을 때만 성공함 */
   metadata?: Record<string, string | boolean>
+  /** 회원이 자기 행을 이렇게 바꾸거나 추가했을 때만 성공함 */
+  promoted?: {
+    table: string
+    values: Record<string, string>
+    by: 'update' | 'insert'
+    /** 권한을 정하지 않아 회원이 계속 써도 되는 컬럼. 막아야 하는 작업마다 있다. */
+    keep: { update?: string[]; insert?: string[] }
+  }
   code?: string
   message?: string
 }

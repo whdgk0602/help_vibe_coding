@@ -56,6 +56,16 @@ export interface Catalog {
   definerFunctions: string[]
   /** 직접, 또는 다른 함수를 거쳐 회원이 바꿀 수 있는 user_metadata를 보는 함수 */
   metadataFunctions: MetadataFunction[]
+  functions: SqlFunction[]
+}
+
+export interface SqlFunction {
+  /** 스키마를 뺀 이름 */
+  shortName: string
+  /** 주석을 뺀 본문 */
+  body: string
+  /** 본문이 부르는 이름 */
+  called: Set<string>
 }
 
 const NOT_EXTENSION = (oid: string) =>
@@ -135,8 +145,11 @@ export async function readCatalog(db: PGlite): Promise<Catalog> {
   for (const table of tables) table.owner = inferOwner(table, tables)
   for (const table of tables) table.owner ??= ownerViaParent(table, tables)
   const names = async (sql: string) => (await db.query<{ name: string }>(sql)).rows.map((row) => row.name)
+  const bodies = (await db.query<MetadataFunction>(BODIES)).rows
   return { tables, unsafeViews: await names(VIEWS), definerFunctions: await names(FUNCTIONS),
-    metadataFunctions: metadataFunctions((await db.query<MetadataFunction>(BODIES)).rows) }
+    metadataFunctions: metadataFunctions(bodies),
+    // Supabase가 제공하는 함수의 본문은 권한을 정하지 않는다.
+    functions: bodies.filter(({ name }) => !/^(auth|storage|extensions|realtime|vault)\./.test(name)).map(({ name, body }) => ({ shortName: shortName(name), body: withoutComments(body), called: calledNames(body) })) }
 }
 
 export function metadataFunctions(all: MetadataFunction[]): MetadataFunction[] {

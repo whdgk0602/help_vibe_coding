@@ -6,6 +6,7 @@ import { judge, RULE_OPERATIONS } from './judge'
 import { openBranches, openPolicies, policiesFor } from './policy'
 import { trustingPolicies } from './metadata'
 import { type Count, createDb, type MigrationFailure, runMigrations, sortFiles, type SqlFile, tablesOf } from './migrate'
+import { findPromotions } from './promotion'
 import { seed } from './seed'
 import { splitSql } from './split'
 import { literal, tableSql } from './sql'
@@ -33,6 +34,8 @@ export interface VerifyResult {
   ownerPreserved: boolean
   /** 수정 전에는 됐지만 이제 안 되는 본인 작업 */
   lostAccess: Operation[]
+  /** 점검한 테이블이 아닌데 본인이 못 쓰게 된 테이블 */
+  lostTables?: string[]
   /** 수정 전에는 막혔지만 이제 되는 타인의 접근 */
   newlyExposed: { actor: Actor; operation: Operation }[]
   after: AttackResult[]
@@ -51,8 +54,9 @@ export async function scan(files: SqlFile[], options: ScanOptions = {}): Promise
     onProgress?.('seed')
     const seeded = await seed(db, catalog, count('seed'))
     onProgress?.('attack')
-    const attacks = await attackAll(db, catalog, seeded, undefined, count('attack'))
-    const findings = judge({ catalog, attacks, seedFailed: seeded.failed, failures, publicTables })
+    const promotions = await findPromotions(db, catalog, seeded)
+    const attacks = await attackAll(db, catalog, seeded, promotions, undefined, count('attack'))
+    const findings = judge({ catalog, attacks, seedFailed: seeded.failed, failures, publicTables, changeable: promotions.changeable })
     attachDetails(findings, catalog, attacks, files)
     if (grantMode === 'legacy') await noteAssumedGrants(findings, files, () => onProgress?.('attack'))
     return { findings, attacks, failures, grantMode }
@@ -78,26 +82,30 @@ export async function verifyFix(files: SqlFile[], table: string, fixSql: string,
     const seeded = await seed(db, catalog, count('seed'))
     if (!seeded.tables.has(table)) return failed(seeded.failed.get(table) ?? '수정 후 테이블을 찾지 못했습니다')
 
-    const after = await attackAll(db, catalog, seeded, table)
-    const same = (a: AttackResult, b: AttackResult) => a.actor === b.actor && a.operation === b.operation
+    // 권한을 적어 둔 테이블을 고치는 수정이면, 본인이 그 테이블을 계속 쓸 수 있는지도 본다.
+    const tables = new Set([table, ...before.attacks.flatMap((a) => (a.table === table && a.promoted ? [a.promoted.table] : []))])
+    const all = await attackAll(db, catalog, seeded, await findPromotions(db, catalog, seeded), tables)
+    const after = all.filter((a) => a.table === table)
+    const same = (a: AttackResult, b: AttackResult) => a.table === b.table && a.actor === b.actor && a.operation === b.operation
     const targets = reproducedOperations(before.findings, table)
     const attacksBlocked = before.attacks
       .filter((a) => a.table === table && a.actor !== 'userA' && a.outcome === 'allowed' && !a.roster && targets.includes(a.operation))
       .every((attack) => after.filter((a) => same(a, attack) && !a.roster).every((a) =>
         a.outcome === 'blocked' || (a.condition !== undefined && a.operation === 'select')))
-    const lostAccess = before.attacks
-      .filter((a) => a.table === table && a.actor === 'userA' && a.outcome === 'allowed')
+    const lost = before.attacks
+      .filter((a) => tables.has(a.table) && a.actor === 'userA' && a.outcome === 'allowed')
       // 관리자 권한 덕분에만 되는 것은 본인 접근이 유지된 것이 아니다.
-      .filter((own) => !after.some((a) => same(a, own) && a.outcome === 'allowed' && (!a.roster || own.roster)))
-      .map((a) => a.operation)
+      .filter((own) => !all.some((a) => same(a, own) && a.outcome === 'allowed' && (!a.roster || own.roster)))
+    const lostAccess = lost.map((a) => a.operation)
+    const lostTables = [...new Set(lost.map((a) => a.table))].filter((name) => name !== table)
     const ownerPreserved = lostAccess.length === 0
-    const newlyExposed = after
+    const newlyExposed = all
       .filter((a) => a.actor !== 'userA' && a.outcome === 'allowed')
-      .filter((a) => !before.attacks.some((b) => b.table === table && same(a, b) && b.outcome === 'allowed' && (a.roster || !b.roster) && (a.metadata || !b.metadata)))
+      .filter((a) => !before.attacks.some((b) => same(a, b) && b.outcome === 'allowed' && (a.roster || !b.roster) && (a.metadata || !b.metadata) && (a.promoted || !b.promoted)))
       .map(({ actor, operation }) => ({ actor, operation }))
     return {
       fixed: attacksBlocked && ownerPreserved && newlyExposed.length === 0,
-      attacksBlocked, ownerPreserved, lostAccess: inOrder(lostAccess), newlyExposed, after,
+      attacksBlocked, ownerPreserved, lostAccess: inOrder(lostAccess), ...(lostTables.length > 0 && { lostTables }), newlyExposed, after,
     }
   } finally {
     await db.close()
@@ -122,10 +130,13 @@ function attachDetails(findings: Finding[], catalog: Catalog, attacks: AttackRes
   for (const finding of findings) {
     const table = catalog.tables.find((t) => finding.id === `${finding.ruleId}:${t.name}`)
     if (!table || finding.status === 'passed' || finding.status === 'inconclusive') continue
-    if (finding.status === 'reproduced') finding.fix = buildFix(table, findings, attacks, catalog.metadataFunctions)
+    if (finding.status === 'reproduced') finding.fix = buildFix(table, findings, attacks, catalog)
 
-    const own = statements.filter((s) => s.tables.includes(table.name))
-    const cause = findPolicy(own, table, operationsOf(finding), finding, catalog) ?? own.find((s) => /^create\s/i.test(s.sql) && /^\S+\s+(unlogged\s+)?table\b/i.test(s.sql))
+    // 자기 행을 바꿔 얻은 권한이면, 그 행을 바꾸게 둔 정책이 원인이다.
+    const promoted = finding.evidence.flatMap((e) => (e.kind === 'attack' ? e.result.promoted ?? [] : []))[0]
+    const source = catalog.tables.find((t) => t.name === promoted?.table) ?? table
+    const own = statements.filter((s) => s.tables.includes(source.name))
+    const cause = findPolicy(own, source, promoted ? [promoted.by] : operationsOf(finding), finding, catalog) ?? own.find((s) => /^create\s/i.test(s.sql) && /^\S+\s+(unlogged\s+)?table\b/i.test(s.sql))
     if (!cause) continue
     finding.location = { file: cause.file, line: cause.line }
     finding.evidence.unshift({ kind: 'code', excerpt: cause.sql })

@@ -1,32 +1,54 @@
-import type { Policy, TableInfo } from './catalog'
+import type { Catalog, Policy, TableInfo } from './catalog'
 import { RULE_OPERATIONS } from './judge'
-import { calledFunctions, mentionsMetadata, type MetadataFunction, trustingPolicies } from './metadata'
+import { calledFunctions, mentionsMetadata, trustingPolicies } from './metadata'
 import { clauseOf, openPolicies, policiesFor, rowCondition } from './policy'
 import { ident, tableSql } from './sql'
 import type { AttackResult, Finding, Operation } from './types'
 
 const ALL: Operation[] = ['select', 'insert', 'update', 'delete']
 
-/** user_metadata를 믿어 열린 정책은 확인하는 값만 바꾸고, 나머지 원인은 소유자 정책으로 바꾼다. */
-export function buildFix(table: TableInfo, findings: Finding[], attacks: AttackResult[], functions: MetadataFunction[] = []): { sql?: string; guidance: string } {
+/** 회원이 바꾼 값을 믿어 열린 것은 그 값을 못 바꾸게 하거나 다른 값을 보게 하고, 나머지 원인은 소유자 정책으로 바꾼다. */
+export function buildFix(table: TableInfo, findings: Finding[], attacks: AttackResult[], catalog: Catalog): { sql?: string; guidance: string } {
   const open = attacks.filter((a) => a.table === table.name && a.actor !== 'userA' && a.outcome === 'allowed' && !a.blind && !a.condition && !a.roster)
-  const tampered = open.filter((a) => a.metadata).map((a) => a.operation)
-  if (tampered.length === 0) return ownerFix(table, findings, attacks)
+  if (!open.some((a) => a.metadata || a.promoted)) return ownerFix(table, findings, attacks)
 
+  const plain = new Set(open.filter((a) => !a.metadata && !a.promoted).map((a) => a.operation))
+  const others = findings.filter((f) => (RULE_OPERATIONS[f.ruleId as keyof typeof RULE_OPERATIONS] as readonly Operation[] | undefined)?.some((operation) => plain.has(operation)))
+  const fixes = [
+    ...(others.some((f) => f.status === 'reproduced' && f.id.endsWith(`:${table.name}`)) ? [ownerFix(table, others, attacks)] : []),
+    ...(open.some((a) => a.metadata) ? [metadataFix(table, open, catalog)] : []),
+    ...[...new Map(open.flatMap((a) => (a.promoted ? [[a.promoted.table, a.promoted] as const] : []))).values()].map((promoted) => columnFix(promoted, catalog)),
+  ]
+  const sql = fixes.flatMap((fix) => fix.sql ?? []).join('\n')
+  return { ...(sql && { sql }), guidance: fixes.map((fix) => fix.guidance).join(' ') }
+}
+
+/** 권한을 정하는 컬럼만 빼고 쓰기 권한을 다시 준다. 정책은 어느 행인지만 정하고 어느 컬럼인지는 정하지 못한다. */
+function columnFix({ table: name, values, keep }: NonNullable<AttackResult['promoted']>, catalog: Catalog): { sql?: string; guidance: string } {
+  const short = name.slice(name.indexOf('.') + 1)
+  const columns = Object.keys(values).join(', ')
+  const lock = `${short}의 ${columns} 컬럼을 회원이 바꾸지 못하게 합니다. 회원의 권한은 서버에서만 바꾸세요. 관리자가 앱 화면에서 다른 회원의 권한을 바꾸고 있다면 그 기능도 막히므로 서버로 옮겨야 합니다.`
+  const needed = catalog.tables.find((t) => t.name === name)?.columns.filter((c) => c.notNull && !c.hasDefault && !c.generated && keep.insert && !keep.insert.includes(c.name)) ?? []
+  if (needed.length > 0)
+    return { guidance: `${lock} ${needed.map((c) => c.name).join(', ')} 컬럼에 기본값이 없어 바로 막으면 새 회원의 행을 추가할 수 없습니다. 기본값을 정한 뒤 insert와 update 권한에서 이 컬럼을 빼세요.` }
+  return {
+    sql: Object.entries(keep).map(([way, names]) => `revoke ${way} on ${tableSql(name)} from anon, authenticated;${
+      names.length > 0 ? `\ngrant ${way} (${names.map(ident).join(', ')}) on ${tableSql(name)} to authenticated;` : ''}`).join('\n'),
+    guidance: `${lock} 나중에 ${short}에 컬럼을 더하면 회원이 쓸 수 있게 권한을 따로 주어야 합니다.`,
+  }
+}
+
+function metadataFix(table: TableInfo, open: AttackResult[], { metadataFunctions: functions }: Catalog): { sql?: string; guidance: string } {
+  const tampered = open.filter((a) => a.metadata).map((a) => a.operation)
   const policies = [...new Set(tampered.flatMap((operation) => trustingPolicies(table, operation, functions)))]
   const alters = policies.filter((policy) => [policy.using, policy.check].some((clause) => clause && mentionsMetadata(clause))).map((policy) => {
     const parts = [policy.using && `using (${appMetadata(policy.using)})`, policy.check && `with check (${appMetadata(policy.check)})`].filter(Boolean)
     return `alter policy ${ident(policy.name)} on ${tableSql(table.name)}\n  ${parts.join('\n  ')};`
   })
   const inside = [...new Set(policies.flatMap((policy) => calledFunctions(`${policy.using} ${policy.check}`, functions)).map(({ name }) => name))]
-  const plain = new Set(open.filter((a) => !a.metadata).map((a) => a.operation))
-  const others = findings.filter((f) => (RULE_OPERATIONS[f.ruleId as keyof typeof RULE_OPERATIONS] as readonly Operation[] | undefined)?.some((operation) => plain.has(operation)))
-  const rest = others.some((f) => f.status === 'reproduced' && f.id.endsWith(`:${table.name}`)) ? ownerFix(table, others, attacks) : undefined
-  const sql = [rest?.sql, ...alters].filter(Boolean).join('\n')
   return {
-    ...(sql && { sql }),
+    ...(alters.length > 0 && { sql: alters.join('\n') }),
     guidance: [
-      rest?.guidance,
       alters.length > 0 && '회원이 바꿀 수 있는 user_metadata 대신 서버에서만 바꿀 수 있는 app_metadata를 확인하도록 바꿉니다.',
       inside.length > 0 && `정책이 부르는 ${inside.join(', ')} 함수가 user_metadata를 확인합니다. 함수 안에서 app_metadata(auth.users에서는 raw_app_meta_data)를 보도록 직접 고치세요.`,
       '권한이 있어야 하는 회원의 값은 서버에서 app_metadata로 옮기세요. 옮기기 전에는 그 회원도 접근할 수 없습니다.',

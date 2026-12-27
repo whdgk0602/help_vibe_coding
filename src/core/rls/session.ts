@@ -11,13 +11,20 @@ const IDENTITY: Record<Actor, { role: 'anon' | 'authenticated'; sub?: string; aa
   userB: { role: 'authenticated', sub: USER_B, aal: 'aal1' },
 }
 
+/** 행위자가 본 쿼리 전에 스스로 하는 일. check의 ok가 참이어야 이어서 한다. */
+export interface First {
+  sql: string
+  check: string
+}
+
 /**
  * 행위자의 역할과 JWT로 쿼리 하나를 실행하고 항상 롤백한다.
  * metadata는 행위자가 스스로 바꾼 user_metadata다.
  * adminSetup은 역할 전환 전에, adminCheck는 롤백 직전에 관리자 권한으로 실행된다.
  */
 export async function runAs(
-  db: PGlite, actor: Actor, sql: string, adminSetup?: string, adminCheck?: string, metadata?: Record<string, unknown>,
+  db: PGlite, actor: Actor, sql: string, adminSetup?: string, adminCheck?: string,
+  { metadata, first }: { metadata?: Record<string, unknown>; first?: First } = {},
 ): Promise<RunResult> {
   const identity = IDENTITY[actor]
   await db.exec('begin')
@@ -31,6 +38,11 @@ export async function runAs(
     }
     await db.query(`select set_config('request.jwt.claims', $1, true)`, [JSON.stringify({ ...identity, ...(metadata && { user_metadata: metadata }) })])
     await db.exec(`set local row_security = on; set local role ${identity.role}`)
+    if (first) {
+      const failed = await prepare(db, first)
+      if (failed) return { ok: false, code: 'FIRST', message: failed }
+      await db.exec(`set local role ${identity.role}`)
+    }
     const result = await db.query<Record<string, unknown>>(sql)
     const success = { ok: true as const, rows: result.rows, affected: result.affectedRows ?? 0 }
     if (!adminCheck) return success
@@ -40,6 +52,17 @@ export async function runAs(
     return { ok: false, ...describe(error) }
   } finally {
     await db.exec('rollback')
+  }
+}
+
+/** 실패하면 이유를 돌려준다. 끝나면 관리자 역할이다. */
+async function prepare(db: PGlite, { sql, check }: First): Promise<string | undefined> {
+  try {
+    await db.exec(sql)
+    await db.exec('reset role')
+    return (await db.query<{ ok: boolean }>(check)).rows[0]?.ok ? undefined : '값이 바뀌지 않았습니다'
+  } catch (error) {
+    return describe(error).message
   }
 }
 

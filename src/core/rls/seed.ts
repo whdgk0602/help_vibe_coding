@@ -80,6 +80,10 @@ export function removeRival(table: TableInfo, ownerValue: string | null | undefi
 const withoutTriggers = (sql: string) =>
   `set local session_replication_role = replica; ${sql} set local session_replication_role = origin;`
 
+/** 회원의 행을 없앤 상태로 만드는 SQL. 롤백할 트랜잭션 안에서만 실행한다. */
+export const ownerRowGone = (table: TableInfo, value: string) =>
+  withoutTriggers(`delete from ${tableSql(table.name)} where ${ident(table.owner!.column)} = ${literal(value)};`)
+
 /** admin_users, staff처럼 명단에 있는 것만으로 권한이 생기는 테이블 */
 export function grantsPrivilege(table: TableInfo): boolean {
   const name = table.name.replace(/^public\./, '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
@@ -90,7 +94,7 @@ export function grantsPrivilege(table: TableInfo): boolean {
 /** 회원을 명단에서 빼는 SQL. 롤백할 트랜잭션 안에서만 실행한다. */
 export function leaveRoster(table: TableInfo, seeded: SeedResult, user: string): string {
   const value = ownerValue(table, seeded, user)
-  return value == null ? '' : withoutTriggers(`delete from ${tableSql(table.name)} where ${ident(table.owner!.column)} = ${literal(value)};`)
+  return value == null ? '' : ownerRowGone(table, value)
 }
 
 class SeedError extends Error {
@@ -267,7 +271,7 @@ function parentValue(column: Column, done: SeedResult, user: string): string | n
 }
 
 /** CHECK (x IN (...))와 x = 'a' OR x = 'b'에서 허용된 값을 꺼낸다. */
-function allowedValues(checks: Check[], column: string): string[] {
+export function allowedValues(checks: Check[], column: string): string[] {
   const name = `(?:"${escapeRegex(column)}"|(?<![\\w"])${escapeRegex(column)})\\)?(?:::[a-z ]+)?`
   const values: string[] = []
   for (const { definition: check } of checks) {

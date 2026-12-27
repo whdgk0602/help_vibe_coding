@@ -1,6 +1,7 @@
 import { type Catalog, sensitiveLabel, type TableInfo } from './catalog'
 import { metadataClaims } from './metadata'
 import type { MigrationFailure } from './migrate'
+import { type Promotions, untestedPrivileges } from './promotion'
 import { openBranches, policiesFor } from './policy'
 import type { AttackResult, Finding, Operation, Severity, Status } from './types'
 
@@ -12,6 +13,8 @@ export interface JudgeInput {
   failures: MigrationFailure[]
   /** 사용자가 공개 의도로 지정한 테이블. 읽기 판정에만 적용한다. */
   publicTables: Set<string>
+  /** 테이블 → 권한을 정하는 컬럼 중 회원이 자기 행에서 바꿀 수 있는 것 */
+  changeable?: Promotions['changeable']
 }
 
 export const RULE_OPERATIONS = {
@@ -122,9 +125,9 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
   const base = { id: `${rule}:${table.name}`, ruleId: rule, evidence: asEvidence(attacks) }
 
   if (allowed.length > 0 && !(rule === 'rls/read' && input.publicTables.has(table.name))) {
-    const claims = allowed.every((a) => a.metadata) ? describeMetadata(allowed) : undefined
-    const by = claims ? ` 자기 user_metadata를 바꿔(${claims})` : ''
-    const because = claims ? 'user_metadata는 회원이 스스로 바꿀 수 있습니다. ' : ''
+    const claims = allowed.every((a) => a.metadata || a.promoted) ? describeChange(allowed) : undefined
+    const by = claims ? ` ${claims}` : ''
+    const because = claims ? `${describeCause(allowed)} 회원이 스스로 바꿀 수 있습니다. ` : ''
     const who = allowed.some((a) => a.actor === 'anon') ? '비회원' : '다른 회원'
     if (rule === 'rls/read') {
       const exposed = allowed.map((a) => ({ attack: a, labels: labelsOf(a) })).filter(({ labels }) => labels.length > 0)
@@ -136,12 +139,12 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
           title: `${reader}이${by} ${name}에서 ${amount} ${objectOf(worst.labels.join(', '))} 읽었습니다.`,
           impact: `${because}${reader === '비회원' ? '로그인하지 않은 누구나' : '가입한 누구나'} 다른 사람의 개인정보를 모두 가져갈 수 있습니다.` }
       }
-      if (claims) return trusting(base, name, '읽을', claims)
+      if (claims) return trusting(base, name, '읽을', allowed)
       return { ...base, status: 'needs_review', severity: 'low', title: `${who}이 ${name}의 데이터를 읽을 수 있습니다.`,
         impact: '게시글이나 상품처럼 공개할 데이터라면 정상입니다. 아니라면 막아야 합니다.',
         fix: { guidance: '공개할 데이터라면 "공개 의도"로 지정하세요. 아니라면 읽기 정책에 소유자 조건을 추가하세요.' } }
     }
-    if (!table.owner && claims) return trusting(base, name, rule === 'rls/insert' ? '추가할' : '바꿀', claims)
+    if (!table.owner && claims) return trusting(base, name, rule === 'rls/insert' ? '추가할' : '바꿀', allowed)
     if (!table.owner)
       return { ...base, status: 'needs_review', severity: 'low', title: `${who}이 ${name}의 데이터를 ${rule === 'rls/insert' ? '추가할' : '바꿀'} 수 있습니다.`,
         impact: '행의 소유자를 알 수 없어 의도한 동작인지 판단하지 못했습니다.',
@@ -168,9 +171,9 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
     : undefined
   if (allowed.length === 0 && (conditional || untested)) {
     const verb = RULE_LABEL[rule]
-    return { ...base, status: 'needs_review', severity: conditional && (rule !== 'rls/read' || conditional.metadata) ? 'high' : 'low',
+    return { ...base, status: 'needs_review', severity: conditional && (rule !== 'rls/read' || conditional.metadata || conditional.promoted) ? 'high' : 'low',
       title: conditional ? `특정 상태의 ${name} 데이터는 다른 사람도 ${verb}할 수 있습니다.` : `${name}의 ${verb} 정책이 소유자를 확인하지 않습니다.`,
-      impact: `${conditional?.metadata ? `회원이 스스로 바꿀 수 있는 user_metadata를 바꿨을 때(${describeMetadata([conditional])}) 열립니다. ` : ''}${conditional ? '이 조건을 만족하는 행에 접근했습니다' : '이 조건을 만족하는 행으로는 시험하지 못했습니다'}: ${conditional?.condition ?? untested}`,
+      impact: `${conditional?.metadata || conditional?.promoted ? `${describeCause([conditional])} 회원이 스스로 바꿀 수 있습니다. 회원이 ${describeChange([conditional])} 접근했습니다. ` : ''}${conditional ? '이 조건을 만족하는 행에 접근했습니다' : '이 조건을 만족하는 행으로는 시험하지 못했습니다'}: ${conditional?.condition ?? untested}`,
       fix: { guidance: '이 조건의 데이터를 다른 사람이 다뤄도 되는지 확인하세요. 아니라면 정책에 소유자 조건을 추가하세요.' } }
   }
 
@@ -180,6 +183,13 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
   }))
     return { ...base, status: 'needs_review', severity: 'medium', title: `${name}의 ${RULE_LABEL[rule]} 정책이 회원이 바꿀 수 있는 값을 믿습니다.`,
       impact: 'user_metadata는 회원이 스스로 바꿀 수 있습니다. 어떤 값을 넣어야 열리는지 알 수 없어 다 시험하지 못했습니다.', fix: { guidance: USE_APP_METADATA } }
+
+  const untestedColumns = allowed.length === 0 && !isPublicRead && !blocked && table.rlsEnabled
+    ? operations.flatMap((operation) => untestedPrivileges(table, operation, input.catalog, input.changeable ?? new Map()))[0] : undefined
+  if (untestedColumns)
+    return { ...base, status: 'needs_review', severity: 'medium', title: `${name}의 ${RULE_LABEL[rule]} 정책이 회원이 바꿀 수 있는 값을 믿습니다.`,
+      impact: `회원은 자기 ${short(untestedColumns.table)} 행의 ${untestedColumns.columns.join(', ')} 값을 스스로 바꿀 수 있습니다. 어떤 값을 넣어야 열리는지 알 수 없어 다 시험하지 못했습니다.`,
+      fix: { guidance: LOCK_COLUMN } }
 
   const error = hostile.find((a) => a.outcome === 'error')
   if (allowed.length === 0 && error)
@@ -191,13 +201,38 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
 
 const USE_APP_METADATA = '회원이 바꿀 수 없는 app_metadata나 권한 테이블로 확인하세요. app_metadata는 서버에서만 바꿀 수 있습니다.'
 
-function trusting(base: Pick<Finding, 'id' | 'ruleId' | 'evidence'>, name: string, verb: string, claims: string): Finding {
-  return { ...base, status: 'needs_review', severity: 'high', title: `자기 user_metadata를 바꾼(${claims}) 회원은 ${name}의 데이터를 ${verb} 수 있습니다.`,
-    impact: '정책은 접근을 제한하려 하지만, 확인하는 값을 회원이 스스로 바꿀 수 있습니다.', fix: { guidance: USE_APP_METADATA } }
+const LOCK_COLUMN = '권한을 정하는 컬럼은 회원이 고치지 못하게 하고, 서버에서만 바꾸세요. 회원이 바꿔도 되는 값이라면 그대로 두어도 됩니다.'
+
+function trusting(base: Pick<Finding, 'id' | 'ruleId' | 'evidence'>, name: string, verb: string, attacks: AttackResult[]): Finding {
+  return { ...base, status: 'needs_review', severity: 'high', title: `회원이 ${describeChange(attacks)} ${name}의 데이터를 ${verb} 수 있습니다.`,
+    impact: '정책은 접근을 제한하려 하지만, 확인하는 값을 회원이 스스로 바꿀 수 있습니다.', fix: { guidance: attacks.some((a) => a.metadata) ? USE_APP_METADATA : LOCK_COLUMN } }
 }
 
-const describeMetadata = (attacks: AttackResult[]) =>
-  [...new Set(attacks.flatMap((a) => Object.entries(a.metadata ?? {}).map(([name, value]) => `${name}: ${value}`)))].join(', ')
+const describeValues = (all: Record<string, string | boolean>[]) =>
+  [...new Set(all.flatMap((values) => Object.entries(values).map(([name, value]) => `${name}: ${value}`)))].join(', ')
+
+/** 예: 자기 user_metadata를 바꿔(role: admin), 자기 profiles 행을 바꿔(role: admin) */
+function describeChange(attacks: AttackResult[]): string {
+  const metadata = attacks.flatMap((a) => (a.metadata ? [a.metadata] : []))
+  const promoted = attacks.flatMap((a) => a.promoted ?? [])
+  return [
+    ...(metadata.length > 0 ? [`자기 user_metadata를 바꿔(${describeValues(metadata)})`] : []),
+    ...[...new Set(promoted.map((p) => p.table))].map((table) => {
+      const same = promoted.filter((p) => p.table === table)
+      return `자기 ${short(table)} 행을 ${same[0]!.by === 'insert' ? '추가해' : '바꿔'}(${describeValues(same.map((p) => p.values))})`
+    }),
+  ].join(' 또는 ')
+}
+
+function describeCause(attacks: AttackResult[]): string {
+  const promoted = attacks.flatMap((a) => a.promoted ?? [])
+  const causes = [
+    ...(attacks.some((a) => a.metadata) ? ['user_metadata'] : []),
+    ...[...new Set(promoted.map((p) => p.table))].map((table) =>
+      `${short(table)}의 ${[...new Set(promoted.filter((p) => p.table === table).flatMap((p) => Object.keys(p.values)))].join(', ')} 값`),
+  ]
+  return `${causes.join('와 ')}${causes.at(-1)!.endsWith('값') ? '은' : '는'}`
+}
 
 /** 권한 명단에 있을 때만 남의 데이터에 접근할 수 있었던 테이블을 명단별로 알린다. */
 function rosterFindings({ catalog, attacks }: JudgeInput): Finding[] {
