@@ -66,7 +66,7 @@ describe('안전한 앱을 취약하다고 하지 않는다', () => {
       create function is_admin() returns boolean language sql stable security definer as
         $$ select exists (select 1 from public.profiles where id = auth.uid() and role = 'admin') $$;
       alter table profiles enable row level security; create policy p on profiles using (auth.uid() = id or is_admin());`))
-      .toMatchObject({ 'rls/read:profiles': 'passed', 'rls/write:profiles': 'passed' }))
+      .toMatchObject({ 'rls/read:profiles': 'reproduced', 'rls/write:profiles': 'reproduced' }))
   test.each(['admin_users', 'staff', 'team_admins'])('명단에 있으면 관리자가 되는 테이블: %s', async (list) => {
     const sql = `create table ${list}(id serial primary key, user_id uuid not null unique references auth.users);
       create function is_admin() returns boolean language sql stable security definer as

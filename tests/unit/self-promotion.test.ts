@@ -151,3 +151,38 @@ describe('수정안과 재검증', () => {
     expect(result.fixed).toBe(true)
   })
 })
+
+describe('팀마다 나뉜 앱', () => {
+  const app = (role: string, check: string) => `create table teams(id uuid primary key default gen_random_uuid(), name text);
+    create table staff_users(id uuid primary key references auth.users, team_id uuid not null references teams, role text not null default '${role}' check (role in ('member', 'owner')));
+    create table visits(id uuid primary key default gen_random_uuid(), team_id uuid not null references teams, phone text);
+    alter table staff_users enable row level security; alter table visits enable row level security;
+    create function my_team() returns uuid language sql stable security definer set search_path = public as $$ select team_id from public.staff_users where id = auth.uid() $$;
+    create function is_owner() returns boolean language sql stable security definer set search_path = public as $$ select exists(select 1 from public.staff_users where id = auth.uid() and role = 'owner') $$;
+    create policy r on staff_users for select using (id = auth.uid()); create policy u on staff_users for update using (id = auth.uid()) with check (${check});
+    create policy v on visits for all using (team_id = my_team() and is_owner()) with check (team_id = my_team() and is_owner());`
+
+  test('다른 팀으로 옮기지 못하고 이미 권한이 있으면 알리지 않는다', async () =>
+    expect(statuses(await run(app('owner', 'id = auth.uid() and team_id = my_team()')), 'visits')).toEqual(PASS))
+
+  test.each([['owner', PASS], ['member', UNCLEAR]])('지금 값(%s)으로 이미 통과하는 조건은 알리지 않는다', async (role, expected) => {
+    const sql = app(role, 'id = auth.uid() and team_id = my_team()').replace('team_id uuid not null references teams, role', 'team_id uuid not null references teams, room_id uuid default gen_random_uuid(), role')
+      .replace('team_id uuid not null references teams, phone', 'team_id uuid not null references teams, room_id uuid default gen_random_uuid(), phone')
+      .replace(/create policy v[\s\S]*/, () => `create function my_role() returns text language sql stable security definer set search_path = public as $$ select role from public.staff_users where id = auth.uid() $$;
+        create function my_room() returns uuid language sql stable security definer set search_path = public as $$ select room_id from public.staff_users where id = auth.uid() $$;
+        create policy v on visits for all using (team_id = my_team() and (my_role() <> 'member' or room_id = my_room()));`)
+    expect(statuses(await run(sql), 'visits')).toEqual(expected)
+  })
+
+  test('다른 팀으로 옮길 수 있으면 알린다', async () => {
+    const result = await run(app('owner', 'id = auth.uid()'))
+    expect(statuses(result, 'visits')).toEqual(UNCLEAR)
+    expect(get(result, 'rls/read:public.visits').impact).toContain('staff_users 행의 team_id 값')
+  })
+
+  test('자기 팀 안에서 권한을 올릴 수 있으면 알린다', async () => {
+    const result = await run(app('member', 'id = auth.uid() and team_id = my_team()'))
+    expect(statuses(result, 'visits')).toEqual(UNCLEAR)
+    expect(get(result, 'rls/read:public.visits').impact).toContain('staff_users 행의 role 값')
+  })
+})

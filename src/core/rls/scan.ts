@@ -56,7 +56,7 @@ export async function scan(files: SqlFile[], options: ScanOptions = {}): Promise
     onProgress?.('attack')
     const promotions = await findPromotions(db, catalog, seeded)
     const attacks = await attackAll(db, catalog, seeded, promotions, undefined, count('attack'))
-    const findings = judge({ catalog, attacks, seedFailed: seeded.failed, failures, publicTables, changeable: promotions.changeable })
+    const findings = judge({ catalog, attacks, seedFailed: seeded.failed, failures, publicTables, promotions })
     attachDetails(findings, catalog, attacks, files)
     if (grantMode === 'legacy') await noteAssumedGrants(findings, files, () => onProgress?.('attack'))
     return { findings, attacks, failures, grantMode }

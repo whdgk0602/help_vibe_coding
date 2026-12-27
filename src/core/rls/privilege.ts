@@ -22,23 +22,51 @@ const RELATION = String.raw`\s*\(*\s*(?:only\s+)?(${NAME}(?:\s*\.\s*${NAME})?)(?
 const NOT_ALIAS = /^(where|on|join|inner|left|right|full|cross|natural|using|order|group|having|limit|union|into|for|as)$/i
 
 /** 이 작업의 정책이 권한을 정할 때 보는 테이블과, 권한을 얻을 만한 값을 찾는다. */
-export function privilegeSources(table: TableInfo, operation: Operation, catalog: Catalog): PrivilegeSource[] {
-  const own = sourcesFor(table, operation, catalog)
+export function privilegeSources(table: TableInfo, operation: Operation, catalog: Catalog, settled: Settled = NOTHING): PrivilegeSource[] {
+  const own = sourcesFor(table, operation, catalog, settled)
   if (operation !== 'update' && operation !== 'delete') return own
   // 수정과 삭제는 읽을 수 있는 행에만 된다.
-  const read = sourcesFor(table, 'select', catalog)
+  const read = sourcesFor(table, 'select', catalog, settled)
   return merge([...own.map((source) => {
     const other = read.find((r) => r.table === source.table)
     return other ? { ...source, candidates: [...source.candidates.flatMap((a) => other.candidates.map((b) => ({ ...b, ...a }))), ...source.candidates] } : source
   }), ...read])
 }
 
-function sourcesFor(table: TableInfo, operation: Operation, catalog: Catalog): PrivilegeSource[] {
+/** 회원이 지금 값으로 이미 통과하는 조건. 값을 바꿔도 얻는 것이 없다. */
+export type Settled = ReadonlySet<string>
+const NOTHING: Settled = new Set()
+
+/** 정책 식을 and와 or로 나눈 조건 중 다른 테이블이나 함수를 보는 것 */
+export function conditionsOf(table: TableInfo, operation: Operation): string[] {
+  const split = (clause: string): string[] => {
+    const text = unwrap(clause)
+    const parts = [splitAt(text, 'or'), splitAt(text, 'and')].find((all) => all.length > 1)
+    return parts ? parts.flatMap(split) : /\(/.test(text) ? [text] : []
+  }
+  return policiesFor(table, operation).flatMap((policy) => [clauseOf(policy, operation), operation === 'update' ? policy.check : null].flatMap((clause) => (clause ? split(clause) : [])))
+}
+
+/** 이미 통과하는 조건을 뺀 식. 남는 조건이 없으면 빈 글자 */
+function unsettled(clause: string, settled: Settled): string {
+  if (settled.size === 0) return clause
+  const text = unwrap(clause)
+  const either = splitAt(text, 'or')
+  if (either.length > 1) {
+    const rest = either.map((part) => unsettled(part, settled))
+    return rest.includes('') ? '' : rest.map((part) => `(${part})`).join(' or ')
+  }
+  const every = splitAt(text, 'and')
+  if (every.length > 1) return every.map((part) => unsettled(part, settled)).filter(Boolean).map((part) => `(${part})`).join(' and ')
+  return settled.has(text) ? '' : text
+}
+
+function sourcesFor(table: TableInfo, operation: Operation, catalog: Catalog, settled: Settled): PrivilegeSource[] {
   return merge(policiesFor(table, operation).flatMap((policy) => {
     const clause = clauseOf(policy, operation)
     if (clause === null || requiresOwner(clause, table)) return []
-    const text = operation === 'update' && policy.check ? `${clause}\n;\n${policy.check}` : clause
-    return sourcesIn(text, catalog)
+    const texts = [clause, ...(operation === 'update' && policy.check ? [policy.check] : [])].map((text) => unsettled(text, settled)).filter(Boolean)
+    return texts.length > 0 ? sourcesIn(texts.join('\n;\n'), catalog) : []
   }))
 }
 

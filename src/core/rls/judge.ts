@@ -13,8 +13,8 @@ export interface JudgeInput {
   failures: MigrationFailure[]
   /** 사용자가 공개 의도로 지정한 테이블. 읽기 판정에만 적용한다. */
   publicTables: Set<string>
-  /** 테이블 → 권한을 정하는 컬럼 중 회원이 자기 행에서 바꿀 수 있는 것 */
-  changeable?: Promotions['changeable']
+  /** 회원이 스스로 바꿀 수 있는 권한 값 */
+  promotions?: Omit<Promotions, 'possible'>
 }
 
 export const RULE_OPERATIONS = {
@@ -184,8 +184,8 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
     return { ...base, status: 'needs_review', severity: 'medium', title: `${name}의 ${RULE_LABEL[rule]} 정책이 회원이 바꿀 수 있는 값을 믿습니다.`,
       impact: 'user_metadata는 회원이 스스로 바꿀 수 있습니다. 어떤 값을 넣어야 열리는지 알 수 없어 다 시험하지 못했습니다.', fix: { guidance: USE_APP_METADATA } }
 
-  const untestedColumns = allowed.length === 0 && !isPublicRead && !blocked && table.rlsEnabled
-    ? operations.flatMap((operation) => untestedPrivileges(table, operation, input.catalog, input.changeable ?? new Map()))[0] : undefined
+  const untestedColumns = input.promotions && allowed.length === 0 && !isPublicRead && !blocked && table.rlsEnabled
+    ? operations.flatMap((operation) => untestedPrivileges(table, operation, input.catalog, input.promotions!))[0] : undefined
   if (untestedColumns)
     return { ...base, status: 'needs_review', severity: 'medium', title: `${name}의 ${RULE_LABEL[rule]} 정책이 회원이 바꿀 수 있는 값을 믿습니다.`,
       impact: `회원은 자기 ${short(untestedColumns.table)} 행의 ${untestedColumns.columns.join(', ')} 값을 스스로 바꿀 수 있습니다. 어떤 값을 넣어야 열리는지 알 수 없어 다 시험하지 못했습니다.`,

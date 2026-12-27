@@ -1,6 +1,6 @@
 import type { PGlite } from '@electric-sql/pglite'
 import type { Catalog, TableInfo } from './catalog'
-import { privilegeSources } from './privilege'
+import { conditionsOf, privilegeSources, type Settled } from './privilege'
 import { ownerRowGone, type Row, type SeedResult } from './seed'
 import { type First, runAs } from './session'
 import { ident, literal, tableSql } from './sql'
@@ -19,23 +19,30 @@ export interface Promotion {
 
 export interface Promotions {
   possible: Promotion[]
-  /** 테이블 → 권한을 정하는 컬럼 중 회원이 자기 행에서 바꿀 수 있는 것 */
+  /** 테이블 → 권한을 정하는 컬럼 중 B가 다른 값으로 바꿀 수 있는 것 */
   changeable: Map<string, Set<string>>
+  /** B가 이미 통과하는 조건 */
+  settled: Settled
 }
 
 const OPERATIONS: Operation[] = ['select', 'insert', 'update', 'delete']
 
 /** 정책이 보는 값을 B가 자기 행에 넣을 수 있는지 B의 권한으로 해 본다. RLS, GRANT, 트리거가 모두 켜져 있다. */
 export async function findPromotions(db: PGlite, catalog: Catalog, seeded: SeedResult): Promise<Promotions> {
-  const sources = catalog.tables.filter((table) => seeded.tables.has(table.name)).flatMap((table) => OPERATIONS.flatMap((operation) => privilegeSources(table, operation, catalog)))
-  const found: Promotions = { possible: [], changeable: new Map() }
+  const tables = catalog.tables.filter((table) => seeded.tables.has(table.name))
+  const all = tables.flatMap((table) => OPERATIONS.flatMap((operation) => privilegeSources(table, operation, catalog)))
+  const found: Promotions = { possible: [], changeable: new Map(), settled: new Set() }
+  if (all.length === 0) return found
+  found.settled = await settledFor(db, tables)
+  const sources = tables.flatMap((table) => OPERATIONS.flatMap((operation) => privilegeSources(table, operation, catalog, found.settled)))
   for (const table of catalog.tables) {
     const same = sources.filter((source) => source.table === table.name)
-    const row = seeded.tables.get(table.name)?.rowB
-    if (same.length === 0 || !row || row[table.owner!.column] == null) continue
+    const { rowA, rowB: row } = seeded.tables.get(table.name) ?? {}
+    if (same.length === 0 || !rowA || !row || row[table.owner!.column] == null) continue
     const candidates = [...new Map(same.flatMap((s) => s.candidates).map((c) => [JSON.stringify(Object.entries(c).toSorted()), c])).values()]
-    const own = { db, table, row, automatic: seeded.automatic.has(table.name) }
-    const privileged = new Set(candidates.flatMap((c) => Object.keys(c)))
+    const own = { db, table, row, other: rowA, automatic: seeded.automatic.has(table.name) }
+    // 이미 통과하는 조건이 보는 컬럼도 권한을 정하므로, 고칠 때는 함께 막는다.
+    const privileged = new Set(all.filter((source) => source.table === table.name).flatMap((s) => s.candidates.flatMap((c) => Object.keys(c))))
     const open: Partial<Record<Way, Row[]>> = {}
     for (const way of ways(own)) {
       const done = await changes(own, way, candidates)
@@ -52,27 +59,37 @@ export async function findPromotions(db: PGlite, catalog: Catalog, seeded: SeedR
         found.possible.push({ promoted: { table: table.name, values: values as Record<string, string>, by, keep }, ...plan(own, by, values) })
       }
     const changeable = new Set([...seen].flatMap((key) => (JSON.parse(key) as [string, string][]).map(([name]) => name)))
-    for (const column of new Set(same.flatMap((s) => s.unclear))) if (await rewritable(own, column)) changeable.add(column)
+    for (const column of new Set(same.flatMap((s) => s.unclear))) if (await movable(own, column)) changeable.add(column)
     if (changeable.size > 0) found.changeable.set(table.name, changeable)
   }
   return found
 }
 
 /** 이 작업의 정책이 보는 값을 바꾸는 권한 올리기 */
-export function promotionsFor(table: TableInfo, operation: Operation, catalog: Catalog, { possible }: Promotions): Promotion[] {
+export function promotionsFor(table: TableInfo, operation: Operation, catalog: Catalog, { possible, settled }: Promotions): Promotion[] {
   if (possible.length === 0) return []
-  const sources = privilegeSources(table, operation, catalog)
+  const sources = privilegeSources(table, operation, catalog, settled)
   return possible.filter(({ promoted }) => sources.some((source) => source.table === promoted.table &&
     source.candidates.some((candidate) => Object.entries(promoted.values).every(([name, value]) => candidate[name] === value))))
 }
 
 /** 회원이 바꿀 수 있는 값을 정책이 믿지만, 어떤 값을 넣어야 하는지 다 알지 못한 것 */
-export function untestedPrivileges(table: TableInfo, operation: Operation, catalog: Catalog, changeable: Promotions['changeable']): { table: string; columns: string[] }[] {
+export function untestedPrivileges(table: TableInfo, operation: Operation, catalog: Catalog, { changeable, settled }: Omit<Promotions, 'possible'>): { table: string; columns: string[] }[] {
   if (changeable.size === 0) return []
-  return privilegeSources(table, operation, catalog).filter((source) => !source.complete).flatMap((source) => {
+  return privilegeSources(table, operation, catalog, settled).filter((source) => !source.complete).flatMap((source) => {
     const columns = [...new Set([...source.unclear, ...source.candidates.flatMap((c) => Object.keys(c))])].filter((name) => changeable.get(source.table)?.has(name))
     return columns.length > 0 ? [{ table: source.table, columns }] : []
   })
+}
+
+/** 행의 컬럼을 보는 조건은 행 없이 계산할 수 없어 오류가 나고, 통과하지 않은 것으로 남는다. */
+async function settledFor(db: PGlite, tables: TableInfo[]): Promise<Settled> {
+  const settled = new Set<string>()
+  for (const condition of new Set(tables.flatMap((table) => OPERATIONS.flatMap((operation) => conditionsOf(table, operation))))) {
+    const run = await runAs(db, 'userB', `select (${condition}) as ok`)
+    if (run.ok && run.rows[0]?.ok === true) settled.add(condition)
+  }
+  return settled
 }
 
 interface Own {
@@ -80,6 +97,8 @@ interface Own {
   table: TableInfo
   /** B의 행 */
   row: Row
+  /** A의 행 */
+  other: Row
   /** 가입하면 행이 저절로 생긴다. 따로 추가할 수 없다. */
   automatic: boolean
 }
@@ -132,12 +151,15 @@ function plan(own: Own, way: Way, values: Row): { setup: string; first: First } 
   }
 }
 
-/** 값을 그대로 다시 적어, 회원이 자기 행의 이 컬럼을 바꿀 권한이 있는지 본다. */
-async function rewritable(own: Own, column: string): Promise<boolean> {
-  const run = await runAs(own.db, 'userB', `update ${tableSql(own.table.name)} set ${ident(column)} = ${ident(column)} where ${isMine(own)}`)
-  if (run.ok && run.affected > 0) return true
-  const value = own.row[column]
-  return value != null && ways(own).includes('insert') && (await runAs(own.db, 'userB', 'select 1', plan(own, 'insert', { [column]: value }).setup, undefined, { first: plan(own, 'insert', { [column]: value }).first })).ok
+/** B가 자기 행의 이 컬럼을 A와 같은 값으로 바꿀 수 있는지 본다. 같은 값을 다시 적는 것은 바꾼 것이 아니다. */
+async function movable(own: Own, column: string): Promise<boolean> {
+  const value = own.other[column]
+  if (value == null || value === own.row[column]) return false
+  for (const way of ways(own)) {
+    const { setup, first } = plan(own, way, { [column]: value })
+    if ((await runAs(own.db, 'userB', 'select 1', setup, undefined, { first })).ok) return true
+  }
+  return false
 }
 
 export async function permitted(db: PGlite, table: TableInfo, privilege: 'select' | Way, role: 'anon' | 'authenticated' = 'authenticated'): Promise<string[]> {
