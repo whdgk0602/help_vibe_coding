@@ -1,0 +1,10 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.subscriptions", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.subscriptions", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.subscriptions", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": ".env.local", "status": "confirmed" },
+    { "ruleId": "secrets/hardcoded", "file": "scripts/backfill-plans.mjs", "status": "needs_review" },
+    { "ruleId": "entry/no-auth", "file": "pages/api/webhooks/stripe.ts", "status": "needs_review" }
+  ]
+}

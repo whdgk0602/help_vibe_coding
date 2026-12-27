@@ -1,0 +1,5 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.company_holidays", "status": "needs_review" }
+  ]
+}

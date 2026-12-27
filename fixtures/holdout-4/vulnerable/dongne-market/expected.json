@@ -1,0 +1,12 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.profiles", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.listings", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.reviews", "status": "needs_review" },
+    { "ruleId": "rls/insert", "table": "public.reviews", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.trade_requests", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.trade_requests", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.trade_requests", "status": "reproduced" },
+    { "ruleId": "entry/no-auth", "file": "app/actions/listing.ts", "status": "needs_review" }
+  ]
+}

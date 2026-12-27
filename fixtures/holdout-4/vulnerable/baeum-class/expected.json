@@ -1,0 +1,11 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.lessons", "status": "needs_review" },
+    { "ruleId": "rls/write", "table": "public.lessons", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.submissions", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.guardians", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.guardians", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.guardians", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": "app/teacher/import/page.tsx", "status": "confirmed" }
+  ]
+}
