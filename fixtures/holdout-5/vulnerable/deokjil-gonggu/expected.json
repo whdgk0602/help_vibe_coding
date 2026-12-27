@@ -1,0 +1,9 @@
+{ "findings": [
+  { "ruleId": "rls/read", "table": "public.group_buys", "status": "needs_review" },
+  { "ruleId": "rls/insert", "table": "public.group_buys", "status": "reproduced" },
+  { "ruleId": "rls/read", "table": "public.orders", "status": "reproduced" },
+  { "ruleId": "rls/write", "table": "public.orders", "status": "reproduced" },
+  { "ruleId": "rls/insert", "table": "public.orders", "status": "reproduced" },
+  { "ruleId": "secrets/exposed", "file": ".env.local", "status": "confirmed" },
+  { "ruleId": "entry/no-auth", "file": "app/host/[id]/actions.ts", "status": "needs_review" }
+] }

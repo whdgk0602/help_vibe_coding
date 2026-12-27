@@ -1,0 +1,9 @@
+{ "findings": [
+  { "ruleId": "rls/read", "table": "public.profiles", "status": "reproduced" },
+  { "ruleId": "rls/read", "table": "public.payouts", "status": "reproduced" },
+  { "ruleId": "rls/write", "table": "public.payouts", "status": "reproduced" },
+  { "ruleId": "rls/insert", "table": "public.payouts", "status": "reproduced" },
+  { "ruleId": "secrets/exposed", "file": "next.config.mjs", "status": "confirmed" },
+  { "ruleId": "entry/no-auth", "file": "app/api/lessons/cancel/route.ts", "status": "needs_review" },
+  { "ruleId": "entry/no-auth", "file": "pages/api/payouts/run.ts", "status": "needs_review" }
+] }

@@ -1,0 +1,9 @@
+{ "findings": [
+  { "ruleId": "rls/read", "table": "public.organizations", "status": "needs_review" },
+  { "ruleId": "rls/read", "table": "public.invoices", "status": "reproduced" },
+  { "ruleId": "rls/write", "table": "public.invoices", "status": "reproduced" },
+  { "ruleId": "rls/read", "table": "public.support_tickets", "status": "reproduced" },
+  { "ruleId": "rls/write", "table": "public.support_tickets", "status": "reproduced" },
+  { "ruleId": "secrets/hardcoded", "file": "utils/supabase/admin.ts", "status": "needs_review" },
+  { "ruleId": "entry/no-auth", "file": "app/api/webhooks/paygate/route.ts", "status": "needs_review" }
+] }

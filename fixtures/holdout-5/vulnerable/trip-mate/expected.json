@@ -1,0 +1,8 @@
+{ "findings": [
+  { "ruleId": "rls/read", "table": "public.trips", "status": "needs_review" },
+  { "ruleId": "rls/write", "table": "public.trips", "status": "reproduced" },
+  { "ruleId": "rls/insert", "table": "public.trips", "status": "reproduced" },
+  { "ruleId": "rls/read", "table": "public.place_reviews", "status": "needs_review" },
+  { "ruleId": "rls/write", "table": "public.place_reviews", "status": "reproduced" },
+  { "ruleId": "secrets/exposed", "file": "lib/supabase/admin.ts", "status": "confirmed" }
+] }

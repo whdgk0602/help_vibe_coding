@@ -1,0 +1,3 @@
+{ "findings": [
+  { "ruleId": "rls/read", "table": "public.products", "status": "needs_review" }
+] }
