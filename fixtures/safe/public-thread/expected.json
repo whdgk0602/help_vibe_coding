@@ -1,0 +1,15 @@
+{
+  "findings": [
+    {
+      "ruleId": "rls/read",
+      "table": "public.trips",
+      "status": "needs_review"
+    },
+    {
+      "ruleId": "rls/read",
+      "table": "public.trip_comments",
+      "status": "needs_review"
+    }
+  ],
+  "fixable": []
+}
