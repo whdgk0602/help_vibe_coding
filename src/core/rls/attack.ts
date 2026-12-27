@@ -3,6 +3,7 @@ import type { Catalog, Policy, TableInfo } from './catalog'
 import { clauseOf, openBranches, openPolicies, policiesFor, stateFor } from './policy'
 import { type Claims, metadataClaims, type MetadataFunction, trustingPolicies } from './metadata'
 import type { Count } from './migrate'
+import { bothStates, type ParentState, type ParentStates, parentStates, unique } from './parent'
 import { type Promotion, type Promotions, promotionsFor, permitted } from './promotion'
 import { grantsPrivilege, leaveRoster, removeRival, type Row, type SeedResult, type SeedTable } from './seed'
 import { type First, type RunResult, runAs } from './session'
@@ -28,7 +29,7 @@ export async function attackAll(db: PGlite, catalog: Catalog, seeded: SeedResult
     onCount?.(i + 1, catalog.tables.length)
     const rows = seeded.tables.get(table.name)
     if (rows && (!only || only.has(table.name)))
-      results.push(...(await attackTable(db, table, rows, rosters, catalog.metadataFunctions, (operation) => promotionsFor(table, operation, catalog, promotions))))
+      results.push(...(await attackTable(db, table, rows, rosters, catalog.metadataFunctions, (operation) => promotionsFor(table, operation, catalog, promotions), relatedTo(table, catalog))))
   }
   return results
 }
@@ -55,11 +56,12 @@ const contextFor = (db: PGlite, table: TableInfo, seed: SeedTable, actor: Actor,
  *
  * 회원은 권한 명단에 없는 상태로 시도한다. 그래야 정상적인 관리자 정책을 뚫린 것으로 오해하지 않는다.
  * 막혔다면 명단에 넣고 다시 시도해 roster로 표시한다.
+ * 정책이 부모 행의 상태를 보면 그 상태로 바꾼 뒤에도 시도해 parent로 표시한다.
  * 정책이 user_metadata를 믿으면 B가 자기 값을 바꾼 상태로도 시도해 metadata로 표시한다.
  * 그래도 막히면 B가 자기 행의 권한 값을 바꾼 뒤 시도해 promoted로 표시한다.
  */
 export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable, rosters: Roster[] = [], functions: MetadataFunction[] = [],
-  promotions: (operation: Operation) => Promotion[] = () => []): Promise<AttackResult[]> {
+  promotions: (operation: Operation) => Promotion[] = () => [], related: (operation: Operation) => ParentStates = () => ({ states: [], untested: [] })): Promise<AttackResult[]> {
   const results: AttackResult[] = []
   for (const actor of ACTORS) {
     // A를 명단에서 찾아야 소유자가 정해지는 테이블이면 A는 명단에 남는다.
@@ -69,7 +71,11 @@ export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable,
     const context = contextFor(db, table, seed, actor, leaving(away))
     for (const [operation, run] of Object.entries(OPERATIONS) as [Operation, Attempt][]) {
       let main = await run(context)
-      if (actor !== 'userA' && main.every((r) => r.outcome === 'blocked' || r.blind)) main.push(...(await conditional(context, operation, run)))
+      if (actor !== 'userA' && main.every((r) => r.outcome === 'blocked' || r.blind)) {
+        const found = await conditional(context, operation, run)
+        if (found.length > 0) main.push(...found)
+        else main = await withRelated(context, run, related(operation), main)
+      }
       if (!main.some((r) => r.outcome === 'allowed' && !r.blind)) {
         if (actor === 'userA' && away.length > 0) {
           const inside = (await run({ ...context, members: '' })).find((r) => r.outcome === 'allowed')
@@ -113,12 +119,71 @@ async function conditional(context: Context, operation: Operation, run: Attempt)
   return []
 }
 
+/** 작업마다 시험할 부모 행의 상태. 수정과 삭제는 읽기 정책의 상태도 함께 맞춘다. */
+function relatedTo(table: TableInfo, catalog: Catalog): (operation: Operation) => ParentStates {
+  const known = new Map<Operation, ParentStates>()
+  const read = (operation: Operation) => {
+    if (!known.has(operation)) known.set(operation, parentStates(table, operation, catalog))
+    return known.get(operation)!
+  }
+  return (operation) => {
+    const own = read(operation)
+    if (operation === 'select' || operation === 'insert' || (own.states.length === 0 && openPolicies(table, operation).length === 0)) return own
+    const readable = read('select')
+    return { states: unique([...own.states, ...readable.states, ...own.states.flatMap((a) => readable.states.map((b) => bothStates(a, b)))]).slice(0, MAX_CONDITIONS),
+      untested: [...own.untested, ...readable.untested] }
+  }
+}
+
+/** A의 행이 가리키는 부모 행을 정책이 보는 상태로 바꾼 뒤 다시 시도한다. 열리지 않았는데 시험하지 못한 것이 있으면 적어 둔다. */
+async function withRelated(context: Context, run: Attempt, { states, untested }: ParentStates, main: AttackResult[]): Promise<AttackResult[]> {
+  let impossible: ParentState | undefined
+  for (const state of states) {
+    let results = await run(inParentState(context, state))
+    // 공개한 글에는 공개 날짜가 있어야 하는 것처럼, CHECK가 날짜를 함께 요구할 수 있다.
+    if (results.some((r) => r.code === 'SETUP')) results = await run(inParentState(context, state, true))
+    if (results.some((r) => r.code === 'SETUP')) impossible ??= state
+    const success = results.find((r) => r.outcome === 'allowed' && !r.blind)
+    if (success) return [...main, { ...success, condition: describeState(context.table, state), parent: state.changes.map(({ path, values }) => ({ table: path.at(-1)!.table, values })) }]
+  }
+  const left = untested[0] ?? (impossible && describeState(context.table, impossible))
+  return left ? main.map((r, i) => (i === 0 ? { ...r, untested: left } : r)) : main
+}
+
+function inParentState(context: Context, { changes, own }: ParentState, withDates = false): Context {
+  const { seed } = context
+  const updates = changes.flatMap(({ path, values, dates }) => {
+    const [first, ...rest] = path
+    const start = seed.insertAsA[first!.column] ?? seed.rowA[first!.column]
+    if (start == null) return []
+    let where = `${ident(first!.target)}::text = ${literal(start)}`
+    let at = first!.table
+    for (const step of rest) {
+      where = `${ident(step.target)} in (select ${ident(step.column)} from ${tableSql(at)} where ${where})`
+      at = step.table
+    }
+    const all = { ...(withDates && dates), ...values }
+    return [`update ${tableSql(at)} set ${Object.entries(all).map(([name, to]) => `${ident(name)} = ${value(to)}`).join(', ')} where ${where};`]
+  })
+  const changed = Object.keys(own).length > 0 ? withOwnState(context, own) : context
+  return { ...changed, members: `${changed.members}${WITHOUT_FK} ${updates.join(' ')} set local session_replication_role = origin;` }
+}
+
+function describeState(table: TableInfo, { changes, own }: ParentState): string {
+  const parts = [{ name: table.name, values: own }, ...changes.map(({ path, values }) => ({ name: path.at(-1)!.table, values }))]
+    .flatMap(({ name, values }) => Object.entries(values).filter(([, to], _, all) => to !== null || all.every(([, other]) => other === null)).map(([column, to]) => `${name.replace('public.', '')}의 ${column} 값이 ${to ?? '비어 있음'}`))
+  return `${[...new Set(parts)].join(', ')}일 때`
+}
+
 /** A의 행을 조건에 맞는 상태로 바꾼 공격 준비. 바꿀 것이 없으면 undefined */
 function inState(context: Context, clause: string): Context | undefined {
+  const state = stateFor(clause, context.table)
+  return Object.keys(state).length === 0 ? undefined : withOwnState(context, state)
+}
+
+function withOwnState(context: Context, state: Row): Context {
   const { table, seed, target, whereA } = context
-  const state = stateFor(clause, table)
   const names = Object.keys(state)
-  if (names.length === 0) return undefined
   const rowA = { ...seed.rowA, ...state }
   const setup = `${WITHOUT_FK} update ${target} set ${names.map((name) => `${ident(name)} = ${value(state[name])}`).join(', ')} where ${whereA};
       set local session_replication_role = origin;`

@@ -169,11 +169,12 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
     table.rlsEnabled && table.policies.every((policy) => policy.permissive)
     ? operations.flatMap((operation) => policiesFor(table, operation).flatMap((policy) => openBranches(table, policy, operation)))[0]?.clause
     : undefined
-  if (allowed.length === 0 && (conditional || untested)) {
+  const parentUntested = !isPublicRead && !blocked && table.rlsEnabled && table.policies.every((policy) => policy.permissive) ? hostile.find((a) => a.untested)?.untested : undefined
+  if (allowed.length === 0 && (conditional || untested || parentUntested)) {
     const verb = RULE_LABEL[rule]
     return { ...base, status: 'needs_review', severity: conditional && (rule !== 'rls/read' || conditional.metadata || conditional.promoted) ? 'high' : 'low',
       title: conditional ? `특정 상태의 ${name} 데이터는 다른 사람도 ${verb}할 수 있습니다.` : `${name}의 ${verb} 정책이 소유자를 확인하지 않습니다.`,
-      impact: `${conditional?.metadata || conditional?.promoted ? `${describeCause([conditional])} 회원이 스스로 바꿀 수 있습니다. 회원이 ${describeChange([conditional])} 접근했습니다. ` : ''}${conditional ? '이 조건을 만족하는 행에 접근했습니다' : '이 조건을 만족하는 행으로는 시험하지 못했습니다'}: ${conditional?.condition ?? untested}`,
+      impact: `${conditional?.metadata || conditional?.promoted ? `${describeCause([conditional])} 회원이 스스로 바꿀 수 있습니다. 회원이 ${describeChange([conditional])} 접근했습니다. ` : ''}${conditional ? '이 조건을 만족하는 행에 접근했습니다' : '이 조건을 만족하는 행으로는 시험하지 못했습니다'}: ${conditional?.condition ?? untested ?? parentUntested}`,
       fix: { guidance: '이 조건의 데이터를 다른 사람이 다뤄도 되는지 확인하세요. 아니라면 정책에 소유자 조건을 추가하세요.' } }
   }
 

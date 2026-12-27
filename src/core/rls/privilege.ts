@@ -80,29 +80,39 @@ function merge(all: PrivilegeSource[]): PrivilegeSource[] {
 }
 
 /** 자기 행이어야만 통과하는 식. 권한을 얻어도 남의 행은 열리지 않는다. */
-function requiresOwner(clause: string, table: TableInfo): boolean {
+export function requiresOwner(clause: string, table: TableInfo): boolean {
   const text = unwrap(clause)
   const every = splitAt(text, 'and')
   if (splitAt(text, 'or').length > 1 || !table.owner) return false
   return every.length > 1 ? every.some((part) => requiresOwner(part, table)) : comparesOwner(text, table.owner.column)
 }
 
-interface Source {
+export interface Source {
   /** 형 변환을 지운 식 */
   text: string
   /** 글자 값을 가려 컬럼 이름으로 오해하지 않게 한 것. 길이는 text와 같다. */
   masked: string
-  /** 별칭이나 이름 → 테이블 */
+  /** 별칭이나 이름 → 테이블. 빈 글자는 앞에 아무것도 없는 컬럼의 테이블 */
   relations: Map<string, string>
   isFunction: boolean
 }
 
-function sourcesIn(clause: string, catalog: Catalog): PrivilegeSource[] {
-  const read = [clause, ...reachedFrom(clause, catalog.functions)].map((sql, i): Source => {
+/** 요청한 회원을 확인하는 식 */
+export const asksWho = (text: string) => /\bauth\.|current_setting|current_user|session_user/i.test(text)
+
+/** 식과, 식이 부르는 함수의 본문. of는 식이 붙은 테이블이다. */
+export function readSources(clause: string, catalog: Catalog, of?: TableInfo): Source[] {
+  return [clause, ...reachedFrom(clause, catalog.functions)].map((sql, i): Source => {
     const text = sql.replace(/('(?:[^']|'')*')|::(?:character varying|double precision|"[^"]+"|[\w.]+)(?:\([\d,\s]*\))?(?:\[\])?/g, (_, value?: string) => value ?? '')
     const masked = text.replace(/'(?:[^']|'')*'/g, (value) => `'${'\0'.repeat(value.length - 2)}'`)
-    return { text, masked, relations: relationsIn(masked, catalog), isFunction: i > 0 }
+    const relations = relationsIn(masked, catalog)
+    if (of && i === 0) for (const name of ['', of.name.slice('public.'.length)]) if (!relations.has(name)) relations.set(name, of.name)
+    return { text, masked, relations, isFunction: i > 0 }
   })
+}
+
+function sourcesIn(clause: string, catalog: Catalog): PrivilegeSource[] {
+  const read = readSources(clause, catalog)
   return catalog.tables.flatMap((table) => {
     if (!table.owner || !read.some(({ relations }) => [...relations.values()].includes(table.name))) return []
     const source = valuesIn(read, table)
@@ -146,9 +156,9 @@ const nameOf = (text: string) => (text.startsWith('"') ? text.slice(1, -1) : tex
 type Use = { values: string[] } | 'unknown' | 'returned'
 
 /** 이 테이블의 컬럼 중 식에서 비교하거나 꺼내 쓰는 것과, 통과할 만한 값 */
-function valuesIn(sources: Source[], table: TableInfo): PrivilegeSource {
+export function valuesIn(sources: Source[], table: TableInfo): PrivilegeSource {
   const direct = new Set<string>()
-  const uses = table.columns.filter((column) => !column.generated && column.name !== table.owner!.column && !(table.primaryKey.length === 1 && table.primaryKey[0] === column.name))
+  const uses = table.columns.filter((column) => !column.generated && column.name !== table.owner?.column && !(table.primaryKey.length === 1 && table.primaryKey[0] === column.name))
     .map((column) => {
       const found = sources.flatMap((source) => usesOf(column.name, column.type, source, table))
       const values = [...new Set(found.flatMap((use) => (typeof use === 'object' ? use.values : [])))]
@@ -178,7 +188,7 @@ function usesOf(column: string, type: string, { text, masked, relations, isFunct
   const at = new RegExp(String.raw`(?<![\p{L}\p{N}_"'.$])(?:(${NAME})\s*\.\s*)?(?:"${escaped}"|${escaped})(?![\p{L}\p{N}_"$]|\s*\()`, 'giu')
   return [...masked.matchAll(at)].flatMap((match): Use[] => {
     // 정책 식에서 앞에 테이블이 없는 이름은 공격할 행의 컬럼이다.
-    const from = match[1] ? relations.get(nameOf(match[1])) : isFunction ? table.name : ''
+    const from = match[1] ? relations.get(nameOf(match[1])) : relations.get('') ?? (isFunction ? table.name : '')
     if (from !== table.name && !(from === undefined && isFunction)) return []
     const use = useAt(text.slice(0, match.index), text.slice(match.index + match[0].length), type, isFunction)
     return use ? [use] : []

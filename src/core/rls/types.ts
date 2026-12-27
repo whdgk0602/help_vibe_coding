@@ -26,6 +26,10 @@ export interface AttackResult {
   blind?: boolean
   /** 행이 이 조건을 만족하는 상태일 때만 성공함 (정책 식) */
   condition?: string
+  /** condition이 이 행이 가리키는 부모 행의 상태일 때, 그 상태 */
+  parent?: { table: string; values: Record<string, string | null> }[]
+  /** 막혔지만, 이 조건을 만족하는 상태로는 시험하지 못함 (정책 식) */
+  untested?: string
   /** 회원이 자기 user_metadata를 이 값으로 바꿨을 때만 성공함 */
   metadata?: Record<string, string | boolean>
   /** 회원이 자기 행을 이렇게 바꾸거나 추가했을 때만 성공함 */

@@ -101,7 +101,7 @@ export async function verifyFix(files: SqlFile[], table: string, fixSql: string,
     const ownerPreserved = lostAccess.length === 0
     const newlyExposed = all
       .filter((a) => a.actor !== 'userA' && a.outcome === 'allowed')
-      .filter((a) => !before.attacks.some((b) => same(a, b) && b.outcome === 'allowed' && (a.roster || !b.roster) && (a.metadata || !b.metadata) && (a.promoted || !b.promoted)))
+      .filter((a) => !before.attacks.some((b) => same(a, b) && b.outcome === 'allowed' && (a.roster || !b.roster) && (a.condition || !b.condition) && (a.metadata || !b.metadata) && (a.promoted || !b.promoted)))
       .map(({ actor, operation }) => ({ actor, operation }))
     return {
       fixed: attacksBlocked && ownerPreserved && newlyExposed.length === 0,

@@ -162,7 +162,7 @@ export function rowCondition(policy: Policy, operation: Operation): string | nul
   return withoutLogin(clause).replace(/\b(true|and|or)\b|[()\s]/gi, '') === '' ? null : clause
 }
 
-const withoutLogin = (clause: string) => LOGIN_ONLY.reduce((text, regex) => text.replace(regex, 'true'), clause)
+export const withoutLogin = (clause: string) => LOGIN_ONLY.reduce((text, regex) => text.replace(regex, 'true'), clause)
 
 /** 정책 조건을 만족할 만한 행의 상태. 예: "status = 'published'" → { status: 'published' } */
 export function stateFor(clause: string, table: TableInfo): Row {
