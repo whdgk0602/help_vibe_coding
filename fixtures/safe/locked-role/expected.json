@@ -1,0 +1,10 @@
+{
+  "findings": [
+    {
+      "ruleId": "rls/definer",
+      "table": "public.is_teacher",
+      "status": "needs_review"
+    }
+  ],
+  "fixable": []
+}

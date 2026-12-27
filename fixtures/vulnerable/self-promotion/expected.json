@@ -1,0 +1,28 @@
+{
+  "findings": [
+    {
+      "ruleId": "rls/read",
+      "table": "public.members",
+      "status": "reproduced"
+    },
+    {
+      "ruleId": "rls/read",
+      "table": "public.counsel_notes",
+      "status": "reproduced"
+    },
+    {
+      "ruleId": "rls/write",
+      "table": "public.counsel_notes",
+      "status": "reproduced"
+    },
+    {
+      "ruleId": "rls/definer",
+      "table": "public.is_teacher",
+      "status": "needs_review"
+    }
+  ],
+  "fixable": [
+    "public.members",
+    "public.counsel_notes"
+  ]
+}
