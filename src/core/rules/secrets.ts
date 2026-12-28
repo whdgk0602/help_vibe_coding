@@ -4,6 +4,7 @@ import { lineAt, type Module, type Node, walk } from '../project/modules'
 import type { Finding } from '../rls/types'
 import { browserFiles, browserStatements } from './bundle'
 import { envUses, isConfig, readConfigEnv } from './config-env'
+import { renderedKeys } from './rendered'
 
 /** 비밀 키 모양의 글자와 위치. 정규식 하나로 찾으면 'eyJ'가 반복될 때 지나치게 오래 걸린다. */
 function findKeys(text: string): { value: string; index: number }[] {
@@ -95,6 +96,19 @@ export function checkSecrets(files: SourceFile[], modules: Map<string, Module>):
     const module = modules.get(path)!
     for (const offset of keptSecrets(module, kept))
       add('exposed', module, offset, exposed(route.length > 1 ? `브라우저까지 이어지는 경로: ${route.join(' → ')}` : '이 파일은 브라우저로 내려갑니다.'))
+  }
+
+  for (const { module, offset, name, route, found, sure } of renderedKeys(modules, files, (text) => (hasSecret(text) ? 'secret' : isPublicKey(text) ? 'public' : 'other'))) {
+    const how = `서버가 그린 화면의 데이터에 ${name ? `${name}의 값이` : '이 키가'} 들어갑니다. 이 화면을 여는 사람은 누구나 HTML에서 꺼낼 수 있습니다. 거쳐 가는 파일: ${route.join(' → ')}`
+    const instead = '키를 화면에 넘기지 마세요. 서버에서 데이터를 불러와 결과만 넘기거나, 키가 필요한 일은 서버 액션에서 하세요.'
+    if (found === 'value' && sure) {
+      const detail = exposed(how)
+      add('exposed', module, offset, { ...detail, fix: { guidance: `${instead} ${ROTATE}` } })
+    } else add('public-name', module, offset, {
+      status: 'needs_review', severity: 'high', title: '비밀 키로 보이는 값을 화면에 넘깁니다',
+      impact: `${how}. ${found === 'name' ? '값이 비밀 키인지는' : '실제로 화면에 들어가는지는'} 확인하지 못했습니다.`,
+      fix: { guidance: `${instead} 이미 배포했다면 ${ROTATE}` },
+    })
   }
 
   for (const file of files) {

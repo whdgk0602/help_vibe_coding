@@ -85,13 +85,13 @@ function returned(body: Node): Node[] {
 }
 
 /** 설정 파일과 같은 폴더의 .env에 적힌 값. 예시 파일은 실제 값이 아니다. */
-function envFileValues(files: SourceFile[], folder: string, name: string): string[] {
+export function envFileValues(files: SourceFile[], folder: string, name: string): string[] {
   return files.filter(({ path }) => folderOf(path) === folder && /(^|\/)\.env[^/]*$/.test(path) && !/example|sample|template/i.test(path))
     .flatMap(({ content }) => [...content.matchAll(/^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*=[ \t]*["'`]?([^\s"'`]+)/gm)].filter(([, key]) => key === name).map(([, , value]) => value!))
 }
 
 const isMember = (node: Node | undefined) => node !== undefined && /^(?:Optional)?MemberExpression$/.test(node.type)
-const isProcessEnv = (node: Node | undefined): boolean =>
+export const isProcessEnv = (node: Node | undefined): boolean =>
   isMember(node) && !node!.computed && node!.property.name === 'env' && node!.object.type === 'Identifier' && node!.object.name === 'process'
 
 /** process.env.X나 process.env['X']의 X. aliases는 process.env를 담은 변수 */
@@ -102,7 +102,7 @@ function envName(node: Node, aliases?: Set<string>): string | undefined {
 }
 
 /** 서버인지 브라우저인지, 개발 중인지에 따라 갈라지는 조건. 어느 쪽이 빌드에 남는지는 계산하지 않는다. */
-function splits(test: Node): boolean {
+export function splits(test: Node): boolean {
   let found = false
   walk(test, (node) => {
     found ||= (node.type === 'UnaryExpression' && node.operator === 'typeof' && /^(?:window|document)$/.test(node.argument.name ?? '')) || envName(node) === 'NODE_ENV'

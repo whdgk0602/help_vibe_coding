@@ -12,7 +12,7 @@ export interface BrowserFile {
 const NOT_BUNDLED = /^(?:getServerSideProps|getStaticProps|getStaticPaths)$/
 
 /** 앱 폴더나 src 바로 아래의 pages */
-const isPage = (path: string) => /^(?:(?!(?:app|src|lib|components|features)\/)[^/]+\/)*(?:src\/)?pages\/(?!api\/)/.test(path)
+export const isPage = (path: string) => /^(?:(?!(?:app|src|lib|components|features)\/)[^/]+\/)*(?:src\/)?pages\/(?!api\/)/.test(path)
 
 /** 브라우저 코드가 시작되는 파일 */
 const isEntry = (module: Module) => module.directive === 'use client' || isPage(module.path) || /(^|\/)instrumentation-client\.[jt]sx?$/.test(module.path)
@@ -116,7 +116,7 @@ type Uses = Map<string, Set<string> | '*'>
 const cache = new WeakMap<Module, { parts: Part[]; aliases: Map<string, string> }>()
 
 /** aliases는 export { a as b }처럼 이름만 내보내는 것. 내보내는 이름 → 파일 안의 이름 */
-function partsOf(module: Module) {
+export function partsOf(module: Module) {
   const cached = cache.get(module)
   if (cached) return cached
   const parts: Part[] = []
