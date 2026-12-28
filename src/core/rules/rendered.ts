@@ -1,5 +1,5 @@
 import type { SourceFile } from '../archive/read'
-import { type Module, nameOf, type Node } from '../project/modules'
+import { children, type Module, nameOf, type Node } from '../project/modules'
 import { isPage, partsOf } from './bundle'
 import { envFileValues, isProcessEnv, splits } from './config-env'
 
@@ -29,11 +29,26 @@ interface Value {
   /** 부르거나 그릴 수 있는 프로젝트의 함수 */
   call?: { module: Module; node: Node; scope: Scope }
   /** 브라우저 화면 파일이나 외부 패키지에서 가져온 것 */
-  outside?: { path?: string; sure: boolean }
+  outside?: { path?: string; name?: string; source?: string; sure: boolean }
   /** import * as로 가져온 파일 */
   space?: string
   /** process.env */
   env?: boolean
+  /** 그리면 화면이 되는 것. 실제로 표시되는 자리에 닿을 때 그린다. */
+  drawn?: Drawn[]
+  /** 확실히 아는 값. 처음에 닫혀 있는 창처럼 표시하지 않는 것을 가릴 때 쓴다. */
+  known?: string | number | boolean | null | undefined
+  /** props에 없는 속성은 넘기지 않은 것이 확실하다. */
+  closed?: boolean
+}
+interface Drawn {
+  type: Value
+  props: Value
+  html: boolean
+  /** 브라우저 화면 파일이 그리면 참 */
+  client: boolean
+  sure: boolean
+  route: string[]
 }
 interface Scope {
   module: Module
@@ -42,6 +57,7 @@ interface Scope {
 }
 
 const NONE: Value = {}
+const UNDEFINED: Value = { known: undefined }
 const SECRET_NAME = /SERVICE_ROLE|SECRET/
 const SCREEN = /^((?:[^/]+\/)*?)(?:src\/)?app\/(?:.*\/)?(?:page|layout|template|loading|error|global-error|not-found|default)\.[jt]sx?$/
 const DATA = /^(?:getServerSideProps|getStaticProps)$/
@@ -50,6 +66,10 @@ const WRAPPERS = /^(?:cache|unstable_cache|memo|forwardRef)$/
 /** 받은 글자가 결과에 그대로 남는 메서드 */
 const KEEPS_TEXT = /^(?:toString|valueOf|trim|trimStart|trimEnd|concat|replace|replaceAll|padStart|padEnd|join)$/
 const KEEPS_ITEMS = /^(?:filter|sort|toSorted|reverse|toReversed|slice|concat|flat)$/
+
+/** 처음 그릴 때는 실행되지 않는 것 */
+const LATER = /^use(?:Effect|LayoutEffect|InsertionEffect|ImperativeHandle)$/
+const COMPARE = /^(?:[!=]==?|[<>]=?)$/
 
 /** 한 앱에서 따라갈 함수의 수. 넘으면 나머지는 보지 않는다. */
 const MAX_CALLS = 3000
@@ -62,7 +82,7 @@ export function renderedKeys(modules: Map<string, Module>, files: SourceFile[], 
   if (!files.some(({ path, content }) => (modules.has(path) || /(^|\/)\.env[^/]*$/.test(path)) && (SECRET_NAME.test(content) || kindOf(content) === 'secret'))) return []
   const apps = new Map<string, Module[]>()
   for (const module of modules.values()) {
-    if (module.directive) continue
+    if (module.directive === 'use server') continue
     const app = SCREEN.exec(module.path)?.[1] ?? (isPage(module.path) ? module.path.replace(/(?:src\/)?pages\/.*$/, '') : undefined)
     if (app !== undefined) apps.set(app, [...(apps.get(app) ?? []), module])
   }
@@ -87,6 +107,9 @@ class Renderer {
   private route: string[] = []
   /** 어느 쪽이 실행되는지 모르는 조건 안이면 거짓 */
   private sure = true
+  /** 브라우저 화면 파일을 그리는 중이면 참. 서버가 처음 그린 결과가 HTML에 들어간다. */
+  private client = false
+  private readonly shown = new Set<string>()
 
   constructor(private readonly modules: Map<string, Module>, private readonly files: SourceFile[], private readonly app: string, private readonly kindOf: KindOf) {}
 
@@ -94,6 +117,16 @@ class Renderer {
     this.route = [module.path]
     if (isPage(module.path)) {
       for (const part of partsOf(module).parts) for (const name of part.exports) if (DATA.test(name)) this.emit(get(this.run(this.top(module, name), []), 'props'))
+      for (const statement of children(module.ast)) {
+        const set = statement.type === 'ExpressionStatement' && statement.expression.type === 'AssignmentExpression' ? statement.expression : undefined
+        if (set?.left.type === 'MemberExpression' && set.left.property.name === 'getInitialProps') this.emit(this.run(this.value(set.right, { module, names: new Map() }), []))
+      }
+      this.inClient(() => this.emit(this.run(this.exported(module.path, 'default'), [])))
+      return
+    }
+    if (module.directive) {
+      // 오류 화면은 서버가 처음 그릴 때 나오지 않는다.
+      if (!/(?:^|\/)(?:global-)?error\.[jt]sx?$/.test(module.path)) this.inClient(() => this.emit(this.run(this.exported(module.path, 'default'), [])))
       return
     }
     this.emit(this.exported(module.path, 'metadata'))
@@ -101,8 +134,16 @@ class Renderer {
     this.emit(this.run(this.exported(module.path, 'default'), []))
   }
 
+  private inClient(work: () => void) {
+    const before = this.client
+    this.client = true
+    work()
+    this.client = before
+  }
+
   /** 값이 브라우저로 나간다. */
   private emit(value: Value, sure = true, path?: string) {
+    for (const one of drawnIn(value)) this.draw(one, sure)
     const keys = keysIn(value)
     if (keys.length === 0) return
     const route = [...new Set(path ? [...this.route, path] : this.route)]
@@ -116,7 +157,8 @@ class Renderer {
 
   /** 파일 맨 위에서 선언했거나 가져온 이름 */
   private top(module: Module, name: string): Value {
-    const id = `${module.path}\n${name}`
+    if (name === 'undefined') return UNDEFINED
+    const id = `${this.client} ${module.path}\n${name}`
     const known = this.tops.get(id)
     if (known) return known
     this.tops.set(id, NONE)
@@ -130,10 +172,12 @@ class Renderer {
       if (part.node.type === 'VariableDeclarator') {
         this.bind(part.node.id, this.value(part.node.init, scope), scope)
         value = scope.names.get(name) ?? NONE
+        // let은 다른 곳에서 바뀔 수 있다.
+        if ('known' in value && !isConst(module, part.node)) value = NONE
       } else value = this.value(part.node, scope)
     } else if (from) {
       const { resolved, missing, source } = from.ref
-      if (!resolved) value = { outside: { sure: !missing && /^(?:next|react)(?:\/|$)/.test(source) } }
+      if (!resolved) value = { outside: { source, sure: !missing && /^(?:next|react)(?:\/|$)/.test(source) } }
       else value = from.name === '*' ? { space: resolved } : this.exported(resolved, from.name)
     }
     this.sure = sure
@@ -145,7 +189,8 @@ class Renderer {
     const module = this.modules.get(path)
     if (!module || seen.has(path)) return NONE
     seen.add(path)
-    if (module.directive === 'use client') return { outside: { path, sure: true } }
+    if (module.directive === 'use client' && !this.client) return { outside: { path, name, sure: true } }
+    if (module.directive === 'use server' && this.client) return NONE
     const { parts, aliases } = partsOf(module)
     const local = aliases.get(name)
     if (local !== undefined) return this.top(module, local)
@@ -187,7 +232,7 @@ class Renderer {
   }
 
   private text(text: string, node: Node, scope: Scope): Value {
-    return this.kindOf(text) === 'secret' ? { keys: [{ module: scope.module, offset: node.start, found: 'value', sure: this.sure }] } : NONE
+    return this.kindOf(text) === 'secret' ? { keys: [{ module: scope.module, offset: node.start, found: 'value', sure: this.sure }] } : { known: text }
   }
 
   /** 어느 쪽인지 모르는 조건 안에서 계산한다. */
@@ -203,6 +248,8 @@ class Renderer {
     if (!node) return NONE
     switch (node.type) {
       case 'StringLiteral': return this.text(node.value, node, scope)
+      case 'BooleanLiteral': case 'NumericLiteral': return { known: node.value }
+      case 'NullLiteral': return { known: null }
       case 'TemplateLiteral': return flat([...(node.quasis as Node[]).map((one) => this.text(one.value.raw, one, scope)), ...(node.expressions as Node[]).map((one) => this.value(one, scope))])
       case 'Identifier': case 'JSXIdentifier': return this.lookup(node.name, scope)
       case 'TSAsExpression': case 'TSSatisfiesExpression': case 'TSNonNullExpression': case 'TSTypeAssertion': case 'ParenthesizedExpression': case 'JSXExpressionContainer': case 'JSXSpreadChild':
@@ -225,35 +272,46 @@ class Renderer {
           if (one?.type === 'SpreadElement') {
             spread = true
             put(props, '*', merge([...(this.value(one.argument, scope).props?.values() ?? [])]))
-          } else put(props, spread ? '*' : String(i), this.value(one, scope))
+          } else put(props, spread ? '*' : String(i), loosen(this.value(one, scope)))
         })
         return { props }
       }
       case 'LogicalExpression': {
         const left = this.value(node.left, scope)
+        if ('known' in left) {
+          const stops = node.operator === '&&' ? !left.known : node.operator === '||' ? left.known : left.known !== null && left.known !== undefined
+          return stops ? left : this.value(node.right, scope)
+        }
         const right = this.maybe(splits(node.left), () => this.value(node.right, scope))
         // 키 && 'on'의 결과는 오른쪽이거나 빈 값이다.
-        return node.operator === '&&' ? right : merge([left, right])
+        return node.operator === '&&' ? ('known' in right ? NONE : right) : merge([left, right])
       }
-      case 'ConditionalExpression':
-        this.value(node.test, scope)
+      case 'ConditionalExpression': {
+        const test = this.value(node.test, scope)
+        if ('known' in test) return this.value(test.known ? node.consequent : node.alternate, scope)
         return this.maybe(splits(node.test), () => merge([this.value(node.consequent, scope), this.value(node.alternate, scope)]))
+      }
       case 'BinaryExpression': {
         const sides = [this.value(node.left, scope), this.value(node.right, scope)]
-        return node.operator === '+' ? flat(sides) : NONE
+        if (node.operator === '+') return flat(sides)
+        return COMPARE.test(node.operator) && sides.every((one) => 'known' in one) ? { known: compare(node.operator, sides[0]!.known, sides[1]!.known) } : NONE
       }
       case 'SequenceExpression': return (node.expressions as Node[]).map((one) => this.value(one, scope)).at(-1) ?? NONE
       case 'AssignmentExpression': {
         const value = this.value(node.right, scope)
-        if (node.left.type === 'Identifier')
-          for (let at: Scope | undefined = scope; at; at = at.parent) {
-            const known = at.names.get(node.left.name)
-            if (known) at.names.set(node.left.name, merge([known, value]))
-            if (known) break
-          }
+        if (node.left.type === 'Identifier') this.assign(node.left.name, value, scope)
         return value
       }
-      case 'UnaryExpression': case 'SpreadElement':
+      case 'UpdateExpression':
+        if (node.argument.type === 'Identifier') this.assign(node.argument.name, NONE, scope)
+        return NONE
+      case 'UnaryExpression': {
+        // 화면은 서버에서 먼저 그린다.
+        if (node.operator === 'typeof' && /^(?:window|document)$/.test(node.argument.name ?? '')) return { known: 'undefined' }
+        const value = this.value(node.argument, scope)
+        return node.operator === '!' && 'known' in value ? { known: !value.known } : NONE
+      }
+      case 'SpreadElement':
         this.value(node.argument, scope)
         return NONE
       case 'NewExpression':
@@ -267,12 +325,20 @@ class Renderer {
     }
   }
 
+  private assign(name: string, value: Value, scope: Scope) {
+    for (let at: Scope | undefined = scope; at; at = at.parent) {
+      const known = at.names.get(name)
+      if (known) at.names.set(name, merge([known, value]))
+      if (known) return
+    }
+  }
+
   private object(node: Node, scope: Scope): Value {
     const props = new Map<string, Value>()
     for (const p of node.properties as Node[]) {
       if (p.type === 'SpreadElement') for (const [name, value] of this.value(p.argument, scope).props ?? []) put(props, name, value, name !== '*')
       else {
-        const value = this.value(p.type === 'ObjectMethod' ? p : p.value, scope)
+        const value = loosen(this.value(p.type === 'ObjectMethod' ? p : p.value, scope))
         if (p.computed) put(props, '*', value)
         else put(props, String(p.key.value ?? p.key.name), value, true)
       }
@@ -302,7 +368,7 @@ class Renderer {
       if (name === 'catch' || name === 'finally') return target
       const made = this.member(target, name, scope, callee)
       if (made.call) return this.run(made, args)
-      if (made.outside) return this.created(name, args, scope)
+      if (made.outside) return this.react(name, args)
       if (name === 'bind') return flat(args.slice(1))
       if (target.keys && KEEPS_TEXT.test(name)) return flat([target, ...args])
       if (target.props) {
@@ -319,62 +385,110 @@ class Renderer {
     const target = this.value(callee, scope)
     if (target.call) return this.run(target, args)
     const name = (callee.name ?? '') as string
+    if (name === 'Boolean' && args[0] && 'known' in args[0]) return { known: Boolean(args[0].known) }
+    // 요청할 때 그리는 화면에서만 HTML에 들어간다.
+    if (this.client && target.outside?.source === 'next/navigation' && name === 'useSearchParams') this.sure = false
     if (WRAPPERS.test(name) && args[0]?.call) return args[0]
     if (name === 'String') return flat(args.slice(0, 1))
     const imported = target.outside ? scope.module.imported.get(name) : undefined
     if (imported && ((imported.ref.source === 'next/dynamic' && imported.name === 'default') || (imported.ref.source === 'react' && imported.name === 'lazy'))) {
+      const ssr = args[1]?.props?.get('ssr')
+      if (this.client && ssr && 'known' in ssr && !ssr.known) return NONE
       const loaded = args[0]?.call ? this.run(args[0], []) : NONE
       return loaded.space ? this.exported(loaded.space, 'default') : loaded.outside || loaded.call ? loaded : get(loaded, 'default')
     }
-    if (imported?.ref.source === 'react') return this.created(imported.name, args, scope)
+    if (imported?.ref.source === 'react') return this.react(imported.name, args)
     for (const one of args) if (one.call) this.run(one, [])
     return NONE
   }
 
-  /** createElement(C, { k }, ...자식) */
-  private created(name: string, args: Value[], scope: Scope): Value {
+  /** react가 내보내는 함수. 상태는 처음 값만 본다. */
+  private react(name: string, args: Value[]): Value {
+    const [first = UNDEFINED, second = UNDEFINED, third] = args
+    const made = (one: Value) => (one.call ? this.run(one, []) : one)
+    if (name === 'useState') return { props: new Map([['0', made(first)]]) }
+    if (name === 'useReducer') return { props: new Map([['0', third?.call ? this.run(third, [second]) : second]]) }
+    if (name === 'useActionState') return { props: new Map([['0', second]]) }
+    if (name === 'useOptimistic') return { props: new Map([['0', first]]) }
+    if (name === 'useTransition') return { props: new Map([['0', { known: false }]]) }
+    if (name === 'useMemo') return made(first)
+    if (name === 'useRef') return { props: new Map([['current', first]]) }
+    if (name === 'useSyncExternalStore') return third ? made(third) : NONE
+    if (name === 'useCallback' || name === 'useDeferredValue' || WRAPPERS.test(name)) return first
+    if (name === 'createContext') return { outside: { source: 'context', sure: true } }
+    if (LATER.test(name)) return NONE
     if (name !== 'createElement') {
       for (const one of args) if (one.call) this.run(one, [])
       return NONE
     }
-    const [type = NONE, given = NONE, ...inner] = args
-    this.draw(type, inner.length > 0 ? merge([given, { props: new Map([['children', merge(inner)]]) }]) : given, scope)
-    return NONE
+    const inner = args.slice(2)
+    return this.drawing(first, inner.length > 0 ? merge([second, { props: new Map([['children', merge(inner)]]) }]) : second, 'known' in first)
   }
 
   private children(node: Node, scope: Scope): Value {
-    return merge((node.children as Node[]).map((one) => (one.type === 'JSXText' ? this.text(one.value, one, scope) : this.value(one, scope))))
+    return merge((node.children as Node[]).filter((one) => one.type !== 'JSXText' || one.value.trim()).map((one) => loosen(one.type === 'JSXText' ? this.text(one.value, one, scope) : this.value(one, scope))))
   }
 
   private element(node: Node, scope: Scope): Value {
     const props = new Map<string, Value>()
+    let closed = true
     for (const one of node.openingElement.attributes as Node[]) {
-      if (one.type === 'JSXSpreadAttribute') for (const [name, value] of this.value(one.argument, scope).props ?? []) put(props, name, value, name !== '*')
-      else if (one.value) put(props, one.name.name?.name ?? one.name.name, this.value(one.value, scope), true)
+      if (one.type === 'JSXSpreadAttribute') {
+        closed = false
+        for (const [name, value] of this.value(one.argument, scope).props ?? []) put(props, name, value, name !== '*')
+      } else put(props, one.name.name?.name ?? one.name.name, one.value ? loosen(this.value(one.value, scope)) : { known: true }, true)
     }
     const inner = this.children(node, scope)
     if (node.children.length > 0) put(props, 'children', inner, true)
     const { name } = node.openingElement
-    this.draw(name.type === 'JSXIdentifier' && /^[a-z]/.test(name.name) ? NONE : this.value(name, scope), { props }, scope, name.type === 'JSXIdentifier' && /^[a-z]/.test(name.name))
-    return NONE
+    const html = name.type === 'JSXIdentifier' && /^[a-z]/.test(name.name)
+    return this.drawing(html ? NONE : this.value(name, scope), { props, ...(closed && { closed }) }, html)
   }
 
-  /** 컴포넌트를 그린다. 서버 컴포넌트는 안으로 따라가고, 나머지는 받은 값이 화면 데이터에 들어간다. */
-  private draw(type: Value, props: Value, scope: Scope, html = !type.call && !type.outside) {
-    const before = this.route
-    // 함수 안에서 그려도 그 코드가 있는 파일을 보여준다.
-    if (this.route.at(-1) !== scope.module.path) this.route = [...this.route, scope.module.path]
-    if (type.call) this.emit(this.run(type, [props]))
-    else if (type.outside) this.emit(props, type.outside.sure, type.outside.path)
-    else this.emit(props, html)
-    this.route = before
+  private drawing(type: Value, props: Value, html: boolean): Value {
+    return { drawn: [{ type, props, html, client: this.client, sure: this.sure, route: this.route }] }
+  }
+
+  /** 컴포넌트를 그린다. 서버가 그리는 컴포넌트는 안으로 따라가고, 브라우저로 넘기는 값은 그대로 나간다. */
+  private draw(one: Drawn, sure: boolean) {
+    const { type, props, html, client } = one
+    const certain = one.sure && sure
+    const id = `${this.idOf(one)} ${certain}`
+    if (this.shown.has(id) || this.depth >= MAX_DEPTH) return
+    this.shown.add(id)
+    const before = { route: this.route, sure: this.sure, client: this.client }
+    this.route = one.route
+    this.sure = certain
+    this.client = client
+    if (type.call) this.show(type, props)
+    else if (type.outside?.path) {
+      this.emit(props, true, type.outside.path)
+      const { path, name = 'default' } = type.outside
+      this.inClient(() => this.show(this.exported(path, name), props))
+    } else if (!client) this.emit(props, type.outside?.sure ?? html)
+    else if (html || (type.outside && type.outside.source !== 'context')) {
+      const { action, formAction, ...shown } = Object.fromEntries([...(props.props ?? [])].filter(([name]) => !/^(?:key|ref|on[A-Z].*)$/.test(name)))
+      this.emit({ props: new Map(Object.entries(shown)) }, type.outside?.sure ?? true)
+      // 서버 액션에 묶은 값은 화면에 들어가는지 확인하지 못했다.
+      this.emit(merge([action ?? NONE, formAction ?? NONE]), false)
+    } else this.emit(get(props, 'children'), type.outside !== undefined)
+    Object.assign(this, before)
+  }
+
+  private show(type: Value, props: Value) {
+    if (!type.call) return
+    this.depth++
+    const result = this.run(type, [props])
+    this.emit(result, true, type.call.module.path)
+    this.depth--
   }
 
   /** 함수를 부른 결과 */
-  private run(target: Value, args: Value[]): Value {
+  private run(target: Value, given: Value[]): Value {
     if (!target.call) return NONE
+    const args = given.map(loosen)
     const { module, node, scope } = target.call
-    const id = `${this.idOf(node)} ${this.idOf(scope)} ${this.sure} ${args.map((one) => this.sign(one)).join()}`
+    const id = `${this.idOf(node)} ${this.idOf(scope)} ${this.sure} ${this.client} ${args.map((one) => this.sign(one)).join()}`
     const known = this.done.get(id)
     if (known) return known
     if (this.depth >= MAX_DEPTH || this.calls >= MAX_CALLS) return NONE
@@ -395,8 +509,9 @@ class Renderer {
     return result
   }
 
-  private statement(node: Node | null | undefined, scope: Scope, returned: Value[]) {
-    if (!node) return
+  /** 여기서 함수가 끝나는 것이 확실하면 참 */
+  private statement(node: Node | null | undefined, scope: Scope, returned: Value[]): boolean {
+    if (!node) return false
     const visit = (one: Node | null | undefined, at = scope) => this.statement(one, at, returned)
     const inside = (): Scope => ({ module: scope.module, names: new Map(), parent: scope })
     switch (node.type) {
@@ -404,50 +519,67 @@ class Renderer {
         const block = inside()
         const before = this.sure
         for (const one of node.body as Node[]) if (one.type === 'FunctionDeclaration') block.names.set(one.id.name, this.value(one, block))
+        let ended = false
         for (const one of node.body as Node[]) {
-          visit(one, block)
+          ended = visit(one, block)
+          if (ended) break
           // if (process.env.NODE_ENV === 'production') return 다음의 코드도 갈라진다.
-          if (one.type === 'IfStatement' && splits(one.test)) this.sure = false
+          if (one.type === 'IfStatement' && splits(one.test) && !('known' in this.value(one.test, block))) this.sure = false
         }
         this.sure = before
-        return
+        return ended
       }
       case 'VariableDeclaration':
-        for (const one of node.declarations as Node[]) this.bind(one.id, this.value(one.init, scope), scope)
-        return
+        for (const one of node.declarations as Node[]) this.bind(one.id, one.init ? this.value(one.init, scope) : NONE, scope)
+        return false
       case 'ReturnStatement':
-        returned.push(this.value(node.argument, scope))
-        return
+        returned.push(node.argument ? this.value(node.argument, scope) : UNDEFINED)
+        return true
+      case 'ThrowStatement':
+        return true
       case 'ExpressionStatement':
         this.value(node.expression, scope)
-        return
-      case 'IfStatement':
-        this.value(node.test, scope)
-        this.maybe(splits(node.test), () => { visit(node.consequent); visit(node.alternate) })
-        return
+        return false
+      case 'IfStatement': {
+        const test = this.value(node.test, scope)
+        if ('known' in test) return visit(test.known ? node.consequent : node.alternate)
+        return this.maybe(splits(node.test), () => {
+          const ended = [visit(node.consequent), visit(node.alternate)]
+          return ended.every(Boolean)
+        })
+      }
       case 'ForOfStatement': case 'ForInStatement': {
         const loop = inside()
         const items = this.value(node.right, scope)
         if (node.left.type === 'VariableDeclaration') this.bind(node.left.declarations[0].id, node.type === 'ForOfStatement' ? merge([...(items.props?.values() ?? [])]) : NONE, loop)
         visit(node.body, loop)
-        return
+        return false
       }
       case 'ForStatement': {
         const loop = inside()
         if (node.init?.type === 'VariableDeclaration') visit(node.init, loop)
         visit(node.body, loop)
-        return
+        return false
       }
       case 'WhileStatement': case 'DoWhileStatement': case 'LabeledStatement':
         visit(node.body)
-        return
+        return false
       case 'TryStatement':
         visit(node.block)
         visit(node.handler?.body)
         visit(node.finalizer)
-        return
-      case 'SwitchStatement':
-        for (const one of node.cases as Node[]) for (const inner of one.consequent as Node[]) visit(inner)
+        return false
+      case 'SwitchStatement': {
+        const on = this.value(node.discriminant, scope)
+        let falls = false
+        for (const one of node.cases as Node[]) {
+          const test = one.test ? this.value(one.test, scope) : NONE
+          if (!falls && 'known' in on && 'known' in test && on.known !== test.known) continue
+          falls = !(one.consequent as Node[]).some((inner) => visit(inner) || inner.type === 'BreakStatement')
+        }
+        return false
+      }
+      default: return false
     }
   }
 
@@ -458,7 +590,7 @@ class Renderer {
         scope.names.set(pattern.name, value)
         return
       case 'AssignmentPattern':
-        this.bind(pattern.left, merge([value, this.value(pattern.right, scope)]), scope)
+        this.bind(pattern.left, !('known' in value) ? merge([value, this.value(pattern.right, scope)]) : value.known === undefined ? this.value(pattern.right, scope) : value, scope)
         return
       case 'ObjectPattern': {
         const taken = new Set<string>()
@@ -492,7 +624,8 @@ class Renderer {
     const own = [
       ...(value.keys ?? []).map((key) => `${key.module.path}:${key.offset}:${key.sure}`),
       ...(value.call ? [`f${this.idOf(value.call.node)}:${this.idOf(value.call.scope)}`] : []),
-      ...(value.outside ? [`o${value.outside.path ?? ''}${value.outside.sure}`] : []), ...(value.space ? [`s${value.space}`] : []), ...(value.env ? ['env'] : []),
+      ...(value.outside ? [`o${value.outside.path ?? value.outside.source ?? ''}:${value.outside.name ?? ''}:${value.outside.sure}`] : []), ...(value.drawn ?? []).map((one) => `d${this.idOf(one)}`),
+      ...('known' in value ? [`k${String(value.known)}`] : []), ...(value.closed ? ['c'] : []), ...(value.space ? [`s${value.space}`] : []), ...(value.env ? ['env'] : []),
     ]
     const props = [...(value.props ?? [])].map(([name, one]) => [name, this.sign(one, depth + 1)]).filter(([, one]) => one).map(([name, one]) => `${name}=${one}`)
     return own.length + props.length === 0 ? '' : `{${[...own, ...props.sort()].join(' ')}}`
@@ -502,7 +635,7 @@ class Renderer {
 function get(value: Value, name: string): Value {
   const own = value.props?.get(name)
   const any = value.props?.get('*')
-  return own && any ? merge([own, any]) : own ?? any ?? NONE
+  return own && any ? merge([own, any]) : own ?? any ?? (value.closed ? UNDEFINED : NONE)
 }
 
 function put(props: Map<string, Value>, name: string, value: Value, replace = false) {
@@ -513,12 +646,37 @@ function put(props: Map<string, Value>, name: string, value: Value, replace = fa
 /** 이 중 어느 값인지 모를 때 */
 function merge(values: Value[]): Value {
   const some = values.filter((one) => one !== NONE)
-  if (some.length < 2) return some[0] ?? NONE
+  const [first = NONE] = some
+  if (values.length < 2 || ('known' in first && values.every((one) => 'known' in one && one.known === first.known))) return first
+  if (some.length < 2 && !('known' in first) && !first.closed) return first
   const props = new Map<string, Value>()
-  for (const one of some) for (const [name, value] of one.props ?? []) put(props, name, value)
+  for (const name of new Set(some.flatMap((one) => [...(one.props?.keys() ?? [])]))) props.set(name, merge(some.map((one) => one.props?.get(name) ?? NONE)))
+  const drawn = [...new Set(some.flatMap((one) => one.drawn ?? []))]
   const keys = unique(some.flatMap((one) => one.keys ?? []))
   const { call, outside, space, env } = Object.assign({}, ...some) as Value
-  return { ...(keys.length > 0 && { keys }), ...(props.size > 0 && { props }), ...(call && { call }), ...(outside && { outside }), ...(space && { space }), ...(env && { env }) }
+  if (keys.length + props.size + drawn.length === 0 && !call && !outside && !space && !env) return NONE
+  return { ...(keys.length > 0 && { keys }), ...(drawn.length > 0 && { drawn }), ...(props.size > 0 && { props }), ...(call && { call }), ...(outside && { outside }), ...(space && { space }), ...(env && { env }) }
+}
+
+/** 글자와 숫자는 종류가 많아 넘길 때마다 다시 계산하게 된다. 켜짐과 꺼짐만 남긴다. */
+const loosen = (value: Value): Value => (typeof value.known === 'number' || (typeof value.known === 'string' && value.known) ? NONE : value)
+
+const isConst = (module: Module, declarator: Node) => children(module.ast).some((statement) => {
+  const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement
+  return declaration?.type === 'VariableDeclaration' && declaration.kind === 'const' && declaration.declarations.includes(declarator)
+})
+
+function compare(operator: string, left: Value['known'], right: Value['known']): boolean {
+  switch (operator) {
+    case '===': return left === right
+    case '!==': return left !== right
+    case '==': return left == right
+    case '!=': return left != right
+    case '<': return left! < right!
+    case '<=': return left! <= right!
+    case '>': return left! > right!
+    default: return left! >= right!
+  }
 }
 
 const unique = (keys: Key[]) => [...new Map(keys.map((key) => [`${key.module.path}:${key.offset}:${key.sure}`, key])).values()]
@@ -533,4 +691,10 @@ function keysIn(value: Value, seen = new Set<Value>()): Key[] {
   if (seen.has(value)) return []
   seen.add(value)
   return [...(value.keys ?? []), ...[...(value.props?.values() ?? [])].flatMap((one) => keysIn(one, seen))]
+}
+
+function drawnIn(value: Value, seen = new Set<Value>()): Drawn[] {
+  if (seen.has(value)) return []
+  seen.add(value)
+  return [...(value.drawn ?? []), ...[...(value.props?.values() ?? [])].flatMap((one) => drawnIn(one, seen))]
 }

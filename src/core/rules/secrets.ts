@@ -98,9 +98,15 @@ export function checkSecrets(files: SourceFile[], modules: Map<string, Module>):
       add('exposed', module, offset, exposed(route.length > 1 ? `브라우저까지 이어지는 경로: ${route.join(' → ')}` : '이 파일은 브라우저로 내려갑니다.'))
   }
 
+  const leaks = configLeaks(files, modules)
   for (const { module, offset, name, route, found, sure } of renderedKeys(modules, files, (text) => (hasSecret(text) ? 'secret' : isPublicKey(text) ? 'public' : 'other'))) {
-    const how = `서버가 그린 화면의 데이터에 ${name ? `${name}의 값이` : '이 키가'} 들어갑니다. 이 화면을 여는 사람은 누구나 HTML에서 꺼낼 수 있습니다. 거쳐 가는 파일: ${route.join(' → ')}`
-    const instead = '키를 화면에 넘기지 마세요. 서버에서 데이터를 불러와 결과만 넘기거나, 키가 필요한 일은 서버 액션에서 하세요.'
+    // 브라우저 화면 파일이 읽는 값은 브라우저에서는 비어 있지만, 서버가 처음 그린 HTML에 남는다.
+    const direct = name !== undefined && browser.has(module.path)
+    if (direct && leaks.some(({ config, entry }) => entry.name === name && module.path.startsWith(config.path.slice(0, config.path.lastIndexOf('/') + 1)))) continue
+    const how = `${direct ? '브라우저 화면도 서버가 먼저 그려서 보내므로, ' : ''}서버가 그린 화면의 데이터에 ${name ? `${name}의 값이` : '이 키가'} 들어갑니다. 이 화면을 여는 사람은 누구나 HTML에서 꺼낼 수 있습니다. 거쳐 가는 파일: ${route.join(' → ')}`
+    const instead = direct
+      ? '화면에서 이 값을 지우고, 키가 필요한 일은 서버 액션이나 API에서 하세요.'
+      : '키를 화면에 넘기지 마세요. 서버에서 데이터를 불러와 결과만 넘기거나, 키가 필요한 일은 서버 액션에서 하세요.'
     if (found === 'value' && sure) {
       const detail = exposed(how)
       add('exposed', module, offset, { ...detail, fix: { guidance: `${instead} ${ROTATE}` } })
@@ -117,10 +123,10 @@ export function checkSecrets(files: SourceFile[], modules: Map<string, Module>):
   }
 
   const publicValues = new Set<string>()
-  for (const { config, entry, route, exposed: leaks } of configLeaks(files, modules)) {
+  for (const { config, entry, route, exposed: leaked } of leaks) {
     publicValues.add(entry.name)
     const how = `${config.path}의 env에 넣은 ${entry.name}의 값은 브라우저 코드에 그대로 들어갑니다. 이 값을 쓰는 파일: ${route.join(' → ')}`
-    if (leaks) {
+    if (leaked) {
       const detail = exposed(how)
       add('exposed', config, entry.offset, { ...detail, fix: { guidance: `next.config의 env에서 이 값을 빼세요. ${detail.fix!.guidance}` } })
     } else if (entry.source !== 'literal') {
