@@ -9,7 +9,16 @@ const ALL: Operation[] = ['select', 'insert', 'update', 'delete']
 
 /** 회원이 바꾼 값을 믿어 열린 것은 그 값을 못 바꾸게 하거나 다른 값을 보게 하고, 나머지 원인은 소유자 정책으로 바꾼다. */
 export function buildFix(table: TableInfo, findings: Finding[], attacks: AttackResult[], catalog: Catalog): { sql?: string; guidance: string } {
-  const open = attacks.filter((a) => a.table === table.name && a.actor !== 'userA' && a.outcome === 'allowed' && !a.blind && !a.condition && !a.roster)
+  const all = attacks.filter((a) => a.table === table.name && a.actor !== 'userA' && a.outcome === 'allowed' && !a.blind && !a.condition && !a.roster)
+  const placed = all.find((a) => a.elsewhere)?.elsewhere
+  const open = all.filter((a) => !a.elsewhere)
+  if (placed) {
+    const organization = placed.organization.slice(placed.organization.indexOf('.') + 1)
+    const compare = `정책에서 ${placed.table.slice(placed.table.indexOf('.') + 1)}의 ${placed.column} 값을 이 데이터가 속한 ${organization}의 값과 비교하세요. 하위 쿼리 안에서는 앞에 테이블 이름을 붙이지 않은 컬럼이 안쪽 테이블의 컬럼이 되므로, 양쪽 모두 테이블 이름을 적으세요. 본인만 접근하게 바꾸면 정상적인 회원까지 막혀 SQL을 자동으로 만들지 않았습니다.`
+    if (open.length === 0) return { guidance: compare }
+    const rest = buildFix(table, findings, attacks.filter((a) => !a.elsewhere), catalog)
+    return { ...rest, guidance: `${rest.guidance} ${compare}` }
+  }
   if (!open.some((a) => a.metadata || a.promoted)) return ownerFix(table, findings, attacks)
 
   const plain = new Set(open.filter((a) => !a.metadata && !a.promoted).map((a) => a.operation))

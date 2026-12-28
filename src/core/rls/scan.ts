@@ -6,6 +6,7 @@ import { judge, RULE_OPERATIONS } from './judge'
 import { openBranches, openPolicies, policiesFor } from './policy'
 import { trustingPolicies } from './metadata'
 import { type Count, createDb, type MigrationFailure, runMigrations, sortFiles, type SqlFile, tablesOf } from './migrate'
+import { readSources } from './privilege'
 import { findPromotions } from './promotion'
 import { seed } from './seed'
 import { splitSql } from './split'
@@ -101,7 +102,7 @@ export async function verifyFix(files: SqlFile[], table: string, fixSql: string,
     const ownerPreserved = lostAccess.length === 0
     const newlyExposed = all
       .filter((a) => a.actor !== 'userA' && a.outcome === 'allowed')
-      .filter((a) => !before.attacks.some((b) => same(a, b) && b.outcome === 'allowed' && (a.roster || !b.roster) && (a.condition || !b.condition) && (a.metadata || !b.metadata) && (a.promoted || !b.promoted)))
+      .filter((a) => !before.attacks.some((b) => same(a, b) && b.outcome === 'allowed' && (a.roster || !b.roster) && (a.condition || !b.condition) && (a.elsewhere || !b.elsewhere) && (a.metadata || !b.metadata) && (a.promoted || !b.promoted)))
       .map(({ actor, operation }) => ({ actor, operation }))
     return {
       fixed: attacksBlocked && ownerPreserved && newlyExposed.length === 0,
@@ -148,8 +149,11 @@ function findPolicy<T extends { sql: string }>(statements: T[], table: TableInfo
   const open = operations.flatMap((operation) => openPolicies(table, operation))
   const shared = operations.flatMap((operation) => policiesFor(table, operation).filter((policy) => openBranches(table, policy, operation).length > 0))
   const trusting = operations.flatMap((operation) => trustingPolicies(table, operation, catalog.metadataFunctions))
+  const member = finding.evidence.flatMap((e) => (e.kind === 'attack' && e.result.elsewhere && !e.result.roster ? [e.result.elsewhere.table] : []))[0]
+  const comparing = member ? operations.flatMap((operation) => policiesFor(table, operation).filter((policy) =>
+    readSources(`${policy.using ?? ''}\n;\n${policy.check ?? ''}`, catalog).some(({ relations }) => [...relations.values()].includes(member)))) : []
   const byMetadata = finding.evidence.some((e) => e.kind === 'attack' && e.result.metadata)
-  const policies = [...(byMetadata ? [trusting] : []), open, shared, trusting, operations.flatMap((operation) => policiesFor(table, operation))].find((found) => found.length > 0) ?? table.policies
+  const policies = [...(byMetadata ? [trusting] : []), comparing, open, shared, trusting, operations.flatMap((operation) => policiesFor(table, operation))].find((found) => found.length > 0) ?? table.policies
   const names = policies.map((policy) => policy.name)
   return statements.findLast(({ sql }) => /^create\s+policy\b/i.test(sql) && names.some((name) => {
     const written = /^create\s+policy\s+(?:"((?:[^"]|"")+)"|(\S+))/i.exec(sql)

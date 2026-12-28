@@ -3,6 +3,7 @@ import type { Catalog, Policy, TableInfo } from './catalog'
 import { clauseOf, openBranches, openPolicies, policiesFor, stateFor } from './policy'
 import { type Claims, metadataClaims, type MetadataFunction, trustingPolicies } from './metadata'
 import type { Count } from './migrate'
+import { type Membership, membershipsFor } from './organization'
 import { bothStates, type ParentState, type ParentStates, parentStates, unique } from './parent'
 import { type Promotion, type Promotions, promotionsFor, permitted } from './promotion'
 import { grantsPrivilege, leaveRoster, removeRival, type Row, type SeedResult, type SeedTable } from './seed'
@@ -29,7 +30,7 @@ export async function attackAll(db: PGlite, catalog: Catalog, seeded: SeedResult
     onCount?.(i + 1, catalog.tables.length)
     const rows = seeded.tables.get(table.name)
     if (rows && (!only || only.has(table.name)))
-      results.push(...(await attackTable(db, table, rows, rosters, catalog.metadataFunctions, (operation) => promotionsFor(table, operation, catalog, promotions), relatedTo(table, catalog))))
+      results.push(...(await attackTable(db, table, rows, rosters, catalog.metadataFunctions, (operation) => promotionsFor(table, operation, catalog, promotions), relatedTo(table, catalog), (operation) => membershipsFor(table, operation, catalog, seeded))))
   }
   return results
 }
@@ -59,9 +60,11 @@ const contextFor = (db: PGlite, table: TableInfo, seed: SeedTable, actor: Actor,
  * 정책이 부모 행의 상태를 보면 그 상태로 바꾼 뒤에도 시도해 parent로 표시한다.
  * 정책이 user_metadata를 믿으면 B가 자기 값을 바꾼 상태로도 시도해 metadata로 표시한다.
  * 그래도 막히면 B가 자기 행의 권한 값을 바꾼 뒤 시도해 promoted로 표시한다.
+ * 끝까지 막히면 B가 다른 조직에서 권한이 있는 회원인 상태로 시도해 elsewhere로 표시한다.
  */
 export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable, rosters: Roster[] = [], functions: MetadataFunction[] = [],
-  promotions: (operation: Operation) => Promotion[] = () => [], related: (operation: Operation) => ParentStates = () => ({ states: [], untested: [] })): Promise<AttackResult[]> {
+  promotions: (operation: Operation) => Promotion[] = () => [], related: (operation: Operation) => ParentStates = () => ({ states: [], untested: [] }),
+  memberships: (operation: Operation) => Membership[] = () => []): Promise<AttackResult[]> {
   const results: AttackResult[] = []
   for (const actor of ACTORS) {
     // A를 명단에서 찾아야 소유자가 정해지는 테이블이면 A는 명단에 남는다.
@@ -90,6 +93,15 @@ export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable,
       const closed = () => actor === 'userB' && !main.some((r) => r.outcome === 'allowed' && !r.blind && !r.condition && !r.roster)
       if (closed()) main.push(...(await withMetadata(context, operation, run, functions)))
       if (closed()) main.push(...(await withPromotion(context, operation, run, promotions(operation))))
+      if (closed()) {
+        for (const membership of memberships(operation)) {
+          const inside = { ...context, members: leaving(away.filter(({ name }) => name !== membership.table)) }
+          const success = await fromElsewhere(inside, run, membership, away.some(({ name }) => name === membership.table))
+          if (!success) continue
+          main = [...main.filter((r) => r.roster !== membership.table), success]
+          if (!success.roster) break
+        }
+      }
       results.push(...main)
     }
   }
@@ -224,6 +236,21 @@ function statesFor(context: Context, operation: Operation, policies: Policy[]): 
     return clause !== null && changed ? [{ clause, changed }] : []
   })
   return [{ changed: context }, ...states]
+}
+
+/** B를 자기 조직에 둔 채, 그래도 막히면 그 조직에서의 역할만 바꿔 다시 시도한다. A의 조직에는 넣지 않는다. */
+async function fromElsewhere(context: Context, run: Attempt, { table, organization, column, targets, mine, roles, compares }: Membership, listed: boolean): Promise<AttackResult | undefined> {
+  const member = tableSql(table)
+  const { rows } = await context.db.query(`select 1 from ${member} where ${mine} and ${ident(column)}::text in (${targets.map(literal).join(', ')})`)
+  if (rows.length > 0) return undefined
+  // 명단에서 뺀 적이 없으면 있는 그대로의 B는 이미 시험했다.
+  for (const values of [...(listed ? [{}] : []), ...roles] as Record<string, string>[]) {
+    const change = Object.entries(values).map(([name, to]) => `${ident(name)} = ${literal(to)}`).join(', ')
+    const setup = change ? `${WITHOUT_FK} update ${member} set ${change} where ${mine}; set local session_replication_role = origin;` : ''
+    const success = (await run({ ...context, members: context.members + setup })).find((r) => r.outcome === 'allowed' && !r.blind)
+    if (success) return { ...success, elsewhere: { table, organization, column, values }, ...(!compares && { roster: table }) }
+  }
+  return undefined
 }
 
 /** 회원이 updateUser로 바꾸면 JWT와 auth.users가 함께 바뀐다. */

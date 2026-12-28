@@ -119,35 +119,37 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
   const operations: readonly Operation[] = RULE_OPERATIONS[rule]
   const attacks = all.filter((a) => operations.includes(a.operation))
   const hostile = attacks.filter((a) => a.actor !== 'userA' && !a.roster)
-  const rosters = [...new Set(attacks.filter((a) => a.actor === 'userB' && a.roster).map((a) => short(a.roster!)))]
+  const rosters = [...new Set(attacks.filter((a) => a.actor === 'userB' && a.roster).map((a) => `${short(a.roster!)}${rolesOf([a])}`))]
   const allowed = hostile.filter((a) => a.outcome === 'allowed' && !a.blind && !a.condition)
   const name = short(table.name)
   const base = { id: `${rule}:${table.name}`, ruleId: rule, evidence: asEvidence(attacks) }
 
   if (allowed.length > 0 && !(rule === 'rls/read' && input.publicTables.has(table.name))) {
+    const placed = allowed.every((a) => a.elsewhere) ? allowed[0]!.elsewhere : undefined
     const claims = allowed.every((a) => a.metadata || a.promoted) ? describeChange(allowed) : undefined
     const by = claims ? ` ${claims}` : ''
-    const because = claims ? `${describeCause(allowed)} 회원이 스스로 바꿀 수 있습니다. ` : ''
-    const who = allowed.some((a) => a.actor === 'anon') ? '비회원' : '다른 회원'
+    const because = claims ? `${describeCause(allowed)} 회원이 스스로 바꿀 수 있습니다. ` : placed ? describePlace(placed) : ''
+    const member = placed ? `다른 ${short(placed.organization)}에 속한 회원` : '다른 회원'
+    const who = allowed.some((a) => a.actor === 'anon') ? '비회원' : member
     if (rule === 'rls/read') {
       const exposed = allowed.map((a) => ({ attack: a, labels: labelsOf(a) })).filter(({ labels }) => labels.length > 0)
       const worst = exposed.find(({ attack }) => attack.actor === 'anon') ?? exposed[0]
       if (table.owner && worst) {
-        const reader = worst.attack.actor === 'anon' ? '비회원' : '다른 회원'
+        const reader = worst.attack.actor === 'anon' ? '비회원' : member
         const amount = worst.attack.owners ? `회원 ${worst.attack.owners}명의` : `데이터 ${worst.attack.affectedRows}건의`
         return { ...base, status: 'reproduced', severity: 'high',
           title: `${reader}이${by} ${name}에서 ${amount} ${objectOf(worst.labels.join(', '))} 읽었습니다.`,
-          impact: `${because}${reader === '비회원' ? '로그인하지 않은 누구나' : '가입한 누구나'} 다른 사람의 개인정보를 모두 가져갈 수 있습니다.` }
+          impact: `${because}${reader === '비회원' ? '로그인하지 않은 누구나' : placed ? '그런 회원은 누구나' : '가입한 누구나'} 다른 사람의 개인정보를 모두 가져갈 수 있습니다.` }
       }
       if (claims) return trusting(base, name, '읽을', allowed)
       return { ...base, status: 'needs_review', severity: 'low', title: `${who}이 ${name}의 데이터를 읽을 수 있습니다.`,
-        impact: '게시글이나 상품처럼 공개할 데이터라면 정상입니다. 아니라면 막아야 합니다.',
+        impact: placed ? `${because}의도한 것이 아니라면 막아야 합니다.` : '게시글이나 상품처럼 공개할 데이터라면 정상입니다. 아니라면 막아야 합니다.',
         fix: { guidance: '공개할 데이터라면 "공개 의도"로 지정하세요. 아니라면 읽기 정책에 소유자 조건을 추가하세요.' } }
     }
     if (!table.owner && claims) return trusting(base, name, rule === 'rls/insert' ? '추가할' : '바꿀', allowed)
     if (!table.owner)
       return { ...base, status: 'needs_review', severity: 'low', title: `${who}이 ${name}의 데이터를 ${rule === 'rls/insert' ? '추가할' : '바꿀'} 수 있습니다.`,
-        impact: '행의 소유자를 알 수 없어 의도한 동작인지 판단하지 못했습니다.',
+        impact: because + '행의 소유자를 알 수 없어 의도한 동작인지 판단하지 못했습니다.',
         fix: { guidance: '누가 이 데이터를 바꿀 수 있어야 하는지 정하고, 정책에 그 조건을 넣으세요.' } }
     if (rule === 'rls/insert')
       return { ...base, status: 'reproduced', severity: 'medium', title: `${who}이${by} ${name}에 다른 회원 명의로 데이터를 추가했습니다.`,
@@ -235,12 +237,26 @@ function describeCause(attacks: AttackResult[]): string {
   return `${causes.join('와 ')}${causes.at(-1)!.endsWith('값') ? '은' : '는'}`
 }
 
+/** 예: (role: admin) */
+function rolesOf(attacks: AttackResult[]): string {
+  const values = describeValues(attacks.flatMap((a) => (a.elsewhere ? [a.elsewhere.values] : [])))
+  return values && `(${values})`
+}
+
+const describePlace = ({ table, organization, column, values }: NonNullable<AttackResult['elsewhere']>) =>
+  `${short(table)}에 다른 ${short(organization)}의 회원으로 있는 사람도 접근했습니다${Object.keys(values).length > 0 ? `(${describeValues([values])})` : ''}. 정책이 ${column} 값을 제대로 비교하지 않습니다. `
+
 /** 권한 명단에 있을 때만 남의 데이터에 접근할 수 있었던 테이블을 명단별로 알린다. */
 function rosterFindings({ catalog, attacks }: JudgeInput): Finding[] {
   return catalog.tables.flatMap(({ name }) => {
     const inside = attacks.filter((a) => a.actor === 'userB' && a.roster === name)
     if (inside.length === 0) return []
     const tables = [...new Set(inside.map((a) => short(a.table)))]
+    const other = inside.find((a) => a.elsewhere)?.elsewhere
+    if (other)
+      return [review('rls/roster', name, `${short(name)}에 있는 회원은 다른 ${short(other.organization)}의 데이터에도 접근할 수 있습니다.`,
+        `모든 ${short(other.organization)}의 데이터를 보는 관리자라면 정상입니다. 접근한 회원: ${short(name)}에 있는 회원${rolesOf(inside)}. 접근할 수 있었던 테이블: ${tables.join(', ')}`,
+        `자기 ${short(other.organization)}의 데이터만 봐야 한다면, 정책에서 ${short(name)}의 ${other.column} 값을 데이터의 값과 비교하세요.`, inside)]
     return [review('rls/roster', name, `${short(name)} 명단에 있는 회원은 다른 사람의 데이터에 접근할 수 있습니다.`,
       `관리자 명단이라면 정상입니다. 접근할 수 있었던 테이블: ${tables.join(', ')}`,
       '누가 이 명단에 들어갈 수 있는지 확인하세요. 일반 회원도 들어간다면 정책에 소유자 조건을 추가하세요.', inside)]

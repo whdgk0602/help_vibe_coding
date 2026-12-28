@@ -118,7 +118,8 @@ function columnsOnly({ text, relations, isFunction }: Source, table: TableInfo):
   })
 }
 
-function pathsFrom(table: TableInfo, catalog: Catalog): ParentChange['path'][] {
+/** 외래 키를 두 단계까지 따라간 길 */
+export function pathsFrom(table: TableInfo, catalog: Catalog): ParentChange['path'][] {
   const follow = (from: TableInfo, path: ParentChange['path']): ParentChange['path'][] => from.columns.flatMap((column) => {
     const next = column.fk && catalog.tables.find((t) => t.name === column.fk!.table)
     if (!next || next === table || path.some((step) => step.table === next.name)) return []

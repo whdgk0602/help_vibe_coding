@@ -40,6 +40,8 @@ export interface AttackResult {
     /** 권한을 정하지 않아 회원이 계속 써도 되는 컬럼. 막아야 하는 작업마다 있다. */
     keep: { update?: string[]; insert?: string[] }
   }
+  /** 다른 조직에서만 권한이 있는 회원으로 성공함. values는 그 조직에서 가진 역할 */
+  elsewhere?: { table: string; organization: string; column: string; values: Record<string, string> }
   code?: string
   message?: string
 }
