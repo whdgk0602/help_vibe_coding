@@ -1,0 +1,20 @@
+{
+  "findings": [
+    {
+      "ruleId": "rls/read",
+      "table": "public.branches",
+      "status": "needs_review"
+    },
+    {
+      "ruleId": "rls/read",
+      "table": "public.repairs",
+      "status": "reproduced"
+    },
+    {
+      "ruleId": "rls/write",
+      "table": "public.repairs",
+      "status": "reproduced"
+    }
+  ],
+  "fixable": []
+}
