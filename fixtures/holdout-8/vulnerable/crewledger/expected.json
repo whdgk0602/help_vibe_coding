@@ -1,0 +1,7 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.organizations", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.expenses", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": ".env.local", "status": "confirmed" }
+  ]
+}

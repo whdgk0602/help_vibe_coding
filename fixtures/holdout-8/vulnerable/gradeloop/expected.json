@@ -1,0 +1,9 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.submissions", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.submissions", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.courses", "status": "needs_review" },
+    { "ruleId": "secrets/hardcoded", "file": "src/lib/server/admin.ts", "status": "needs_review" },
+    { "ruleId": "entry/no-auth", "file": "src/app/api/courses/[courseId]/export/route.ts", "status": "needs_review" }
+  ]
+}

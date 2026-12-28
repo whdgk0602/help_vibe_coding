@@ -1,0 +1,10 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.resumes", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.resumes", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.resumes", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.cover_letters", "status": "needs_review" },
+    { "ruleId": "secrets/exposed", "file": "lib/supabase/admin.ts", "status": "confirmed" },
+    { "ruleId": "entry/no-auth", "file": "app/settings/actions.ts", "status": "needs_review" }
+  ]
+}
