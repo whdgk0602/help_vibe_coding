@@ -1,0 +1,6 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.dues", "status": "reproduced" },
+    { "ruleId": "entry/no-auth", "file": "app/api/clubs/[clubId]/dues/route.ts", "status": "needs_review" }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.recipes", "status": "needs_review" },
+    { "ruleId": "rls/write", "table": "public.recipes", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.shopping_lists", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": "src/lib/db.ts", "status": "confirmed" }
+  ]
+}

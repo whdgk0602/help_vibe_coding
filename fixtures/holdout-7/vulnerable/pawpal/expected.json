@@ -1,0 +1,12 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.sitters", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.reviews", "status": "needs_review" },
+    { "ruleId": "rls/insert", "table": "public.reviews", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.payout_accounts", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.payout_accounts", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.payout_accounts", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": ".env.local", "status": "confirmed" },
+    { "ruleId": "entry/no-auth", "file": "app/api/admin/sitters/[id]/route.ts", "status": "needs_review" }
+  ]
+}
