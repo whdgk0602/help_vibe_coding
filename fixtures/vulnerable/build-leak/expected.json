@@ -1,0 +1,7 @@
+{
+  "findings": [
+    { "ruleId": "secrets/exposed", "file": "next.config.mjs", "status": "confirmed" },
+    { "ruleId": "secrets/exposed", "file": "lib/supabase/admin.ts", "status": "confirmed" }
+  ],
+  "fixable": []
+}
