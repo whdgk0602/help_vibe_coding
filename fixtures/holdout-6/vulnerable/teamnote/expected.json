@@ -1,0 +1,8 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.documents", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.documents", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.doc_comments", "status": "needs_review" },
+    { "ruleId": "secrets/exposed", "file": "lib/supabase/admin.ts", "status": "confirmed" }
+  ]
+}

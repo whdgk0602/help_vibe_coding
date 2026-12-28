@@ -1,0 +1,7 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.appointments", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.reviews", "status": "needs_review" },
+    { "ruleId": "entry/no-auth", "file": "app/api/appointments/[id]/cancel/route.ts", "status": "needs_review" }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.intake_forms", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.exercises", "status": "needs_review" },
+    { "ruleId": "secrets/exposed", "file": "next.config.js", "status": "confirmed" },
+    { "ruleId": "secrets/hardcoded", "file": "scripts/seed-exercises.mjs", "status": "needs_review" },
+    { "ruleId": "entry/no-auth", "file": "src/app/coach/actions.ts", "status": "needs_review" }
+  ]
+}

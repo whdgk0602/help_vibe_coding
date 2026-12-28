@@ -1,0 +1,13 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.members", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.members", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.members", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.events", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.event_rsvps", "status": "needs_review" },
+    { "ruleId": "rls/write", "table": "public.event_rsvps", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.donations", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": ".env.local", "status": "confirmed" },
+    { "ruleId": "entry/no-auth", "file": "app/api/members/export/route.ts", "status": "needs_review" }
+  ]
+}

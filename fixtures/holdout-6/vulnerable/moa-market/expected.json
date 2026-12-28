@@ -1,0 +1,10 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.listings", "status": "needs_review" },
+    { "ruleId": "rls/insert", "table": "public.chat_messages", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.payouts", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.payouts", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.payouts", "status": "reproduced" },
+    { "ruleId": "entry/no-auth", "file": "app/api/webhooks/payment/route.ts", "status": "needs_review" }
+  ]
+}
