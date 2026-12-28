@@ -1,0 +1,5 @@
+{
+  "name": "store-map-ok",
+  "private": true,
+  "dependencies": { "next": "16.0.0", "react": "19.0.0", "@supabase/supabase-js": "2.0.0" }
+}
