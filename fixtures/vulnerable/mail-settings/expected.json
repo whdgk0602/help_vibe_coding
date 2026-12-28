@@ -1,0 +1,6 @@
+{
+  "findings": [
+    { "ruleId": "secrets/exposed", "file": "app/admin/settings/page.tsx", "status": "confirmed" }
+  ],
+  "fixable": []
+}
