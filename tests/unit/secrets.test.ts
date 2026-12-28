@@ -54,7 +54,6 @@ describe('브라우저에 들어가지 않는 코드', () => {
     ['서버 함수 파일', { 'a.tsx': `'use client'\nimport { act } from './b'; act()`, 'b.ts': `'use server'\nimport { db } from './lib'; export async function act() { db }`, 'lib.ts': lib }],
     ['server-only', { 'a.tsx': `'use client'\nimport { act } from './lib'; act()`, 'lib.ts': `import 'server-only'; ${lib}` }],
     ['타입만 가져옴', { 'a.tsx': `'use client'\nimport { DB } from './lib'; const a: DB = 1`, 'lib.ts': lib }],
-    ['쓰지 않는 다시 내보내기', { 'a.tsx': `'use client'\nimport { x } from './i'; x()`, 'i.ts': `export { x } from './x'; export { db } from './lib'`, 'x.ts': 'export const x = 1', 'lib.ts': lib }],
     ['브라우저 코드의 주석', { 'a.tsx': `'use client'\n// ${SECRET}` }],
     ['이름만 pages인 폴더', { 'src/features/pages/a.tsx': lib }],
     ['서버 코드', { 'lib.ts': lib }],
@@ -62,6 +61,9 @@ describe('브라우저에 들어가지 않는 코드', () => {
     ['예시 환경 변수 파일', { '.env.example': `KEY=${SECRET}` }],
   ] as [string, Record<string, string>][])('%s → 확인 필요', (_, files) =>
     expect(check(files)).toMatchObject([{ status: 'needs_review', severity: 'medium', ruleId: 'secrets/hardcoded' }]))
+
+  test('쓰지 않아도 다시 내보내면 빌드에 남는다', () =>
+    expect(summary({ 'a.tsx': `'use client'\nimport { x } from './i'; x()`, 'i.ts': `export { x } from './x'; export { db } from './lib'`, 'x.ts': 'export const x = 1', 'lib.ts': lib })).toEqual([['confirmed', 'secrets/exposed', 'lib.ts:1']]))
 
   test('pages에서 데이터 함수만 쓰는 값', () =>
     expect(summary({ 'pages/a.tsx': `const db = createClient(url, '${SECRET}')\nexport default () => null\nexport async function getServerSideProps() { return db.x() }` })).toEqual([['needs_review', 'secrets/hardcoded', 'pages/a.tsx:1']]))

@@ -1,6 +1,9 @@
 import type { SourceFile } from '../archive/read'
-import { children, lineAt, type Module, type Node, walk } from '../project/modules'
+import { folderOf } from '../project/detect'
+import { lineAt, type Module, type Node, walk } from '../project/modules'
 import type { Finding } from '../rls/types'
+import { browserFiles, browserStatements } from './bundle'
+import { envUses, isConfig, readConfigEnv } from './config-env'
 
 /** 비밀 키 모양의 글자와 위치. 정규식 하나로 찾으면 'eyJ'가 반복될 때 지나치게 오래 걸린다. */
 function findKeys(text: string): { value: string; index: number }[] {
@@ -24,7 +27,6 @@ function findKeys(text: string): { value: string; index: number }[] {
 }
 
 const ROTATE = '코드에서 지우는 것으로 끝나지 않습니다. Supabase에서 키를 새로 만들고 이전 키를 폐기하세요.'
-const NOT_BUNDLED = /^(?:getServerSideProps|getStaticProps|getStaticPaths)$/
 
 /** 관리자 권한을 주는 키인지. 예시 값과 공개된 로컬 개발용 키는 아니다. */
 function isSecret(value: string): boolean {
@@ -35,6 +37,9 @@ function isSecret(value: string): boolean {
   const payload = readPayload(value)
   return payload?.role === 'service_role' && payload.iss !== 'supabase-demo'
 }
+
+/** 공개해도 되는 키인지 */
+const isPublicKey = (value: string) => /^sb_publishable_/.test(value) || readPayload(value)?.role === 'anon'
 
 function readPayload(token: string): { role?: unknown; iss?: unknown } | undefined {
   // 역할이 적힌 내용은 이보다 짧을 수 없다. 키 모양이 수만 번 반복되는 파일에서 시간을 아낀다.
@@ -85,10 +90,10 @@ export function checkSecrets(files: SourceFile[], modules: Map<string, Module>):
     fix: { guidance: `${ROTATE} 새 키는 NEXT_PUBLIC_이 붙지 않은 환경 변수에 넣고 서버 코드에서만 쓰세요.` },
   })
 
-  const routes = browserRoutes(modules)
-  for (const [path, route] of routes) {
+  const browser = browserFiles(modules, files)
+  for (const [path, { route, kept }] of browser) {
     const module = modules.get(path)!
-    for (const offset of bundledSecrets(module))
+    for (const offset of keptSecrets(module, kept))
       add('exposed', module, offset, exposed(route.length > 1 ? `브라우저까지 이어지는 경로: ${route.join(' → ')}` : '이 파일은 브라우저로 내려갑니다.'))
   }
 
@@ -98,6 +103,20 @@ export function checkSecrets(files: SourceFile[], modules: Map<string, Module>):
   }
 
   const publicValues = new Set<string>()
+  for (const { config, entry, route, exposed: leaks } of configLeaks(files, modules)) {
+    publicValues.add(entry.name)
+    const how = `${config.path}의 env에 넣은 ${entry.name}의 값은 브라우저 코드에 그대로 들어갑니다. 이 값을 쓰는 파일: ${route.join(' → ')}`
+    if (leaks) {
+      const detail = exposed(how)
+      add('exposed', config, entry.offset, { ...detail, fix: { guidance: `next.config의 env에서 이 값을 빼세요. ${detail.fix!.guidance}` } })
+    } else if (entry.source !== 'literal') {
+      add('public-name', config, entry.offset, {
+        status: 'needs_review', severity: 'high', title: '비밀 키로 보이는 변수를 브라우저에서 씁니다',
+        impact: `${how}. 실제로 비밀 키가 브라우저까지 가는지는 확인하지 못했습니다.`,
+        fix: { guidance: `next.config의 env에서 이 값을 빼고 서버 코드에서만 쓰세요. 이미 배포했다면 ${ROTATE}` },
+      })
+    }
+  }
   for (const file of files) {
     for (const match of file.content.matchAll(/(NEXT_PUBLIC_\w+)["']?[ \t]*[:=][ \t]*(["'`]?)([^\s"'`]+)/g)) {
       const start = file.content.lastIndexOf('\n', match.index) + 1
@@ -105,13 +124,14 @@ export function checkSecrets(files: SourceFile[], modules: Map<string, Module>):
       const [first] = findSecrets(match[3]!)
       if (first !== undefined) add('exposed', file, match.index, exposed(`${match[1]}처럼 NEXT_PUBLIC_으로 시작하는 변수의 값은 브라우저로 내려갑니다.`))
       // 공개해도 되는 키인지 알 수 없는 값은 아래에서 확인 필요로 알린다.
-      if (first !== undefined || /^sb_publishable_/.test(match[3]!) || readPayload(match[3]!)?.role === 'anon') publicValues.add(match[1]!)
+      if (first !== undefined || isPublicKey(match[3]!)) publicValues.add(match[1]!)
     }
   }
 
-  for (const path of routes.keys()) {
+  for (const path of browser.keys()) {
     const module = modules.get(path)!
-    walkBundled(module, (node) => {
+    if (!/NEXT_PUBLIC_\w*(SERVICE_ROLE|SECRET)/.test(module.content)) continue
+    for (const statement of browserStatements(module)) walk(statement, (node) => {
       const name = node.type === 'Identifier' ? (node.name as string) : ''
       if (!/^NEXT_PUBLIC_\w*(SERVICE_ROLE|SECRET)/.test(name) || publicValues.has(name)) return
       add('public-name', module, node.start, {
@@ -149,123 +169,35 @@ function isServedAsIs(path: string, files: SourceFile[]): boolean {
   return manifests.length > 0 ? manifests.some((file) => file.path === `${app}package.json`) : !/(^|\/)(?:app|src|lib|server|pages)\//.test(app)
 }
 
-/** 앱 폴더나 src 바로 아래의 pages */
-const isPage = (path: string) => /^(?:(?!(?:app|src|lib|components|features)\/)[^/]+\/)*(?:src\/)?pages\/(?!api\/)/.test(path)
-
-/** 브라우저에 포함될 수 있는 파일 → 거기까지 이어지는 import 경로 */
-function browserRoutes(modules: Map<string, Module>): Map<string, string[]> {
-  const routes = new Map<string, string[]>()
-  const requested = new Map<string, Set<string>>()
-  const queue: { path: string; names: string[]; route: string[] }[] = []
-  for (const module of modules.values())
-    if (module.directive === 'use client' || isPage(module.path) || /(^|\/)instrumentation-client\.[jt]sx?$/.test(module.path))
-      queue.push({ path: module.path, names: ['*'], route: [module.path] })
-
-  while (queue.length > 0) {
-    const { path, names, route } = queue.shift()!
-    const module = modules.get(path)
-    if (!module || module.directive === 'use server' || module.imports.some((i) => i.source === 'server-only')) continue
-    const seen = requested.get(path) ?? new Set<string>()
-    const fresh = names.filter((name) => !seen.has(name))
-    if (fresh.length === 0 && requested.has(path)) continue
-    for (const name of fresh) seen.add(name)
-    requested.set(path, seen)
-    if (!routes.has(path)) routes.set(path, route)
-
-    const bundled = isPage(path) ? bundledNames(module) : undefined
-    for (const ref of module.imports) {
-      if (!ref.resolved || !modules.has(ref.resolved)) continue
-      let next = ref.names
-      if (ref.reexports) {
-        // 번들러는 쓰지 않는 다시 내보내기를 뺀다.
-        const all = seen.has('*')
-        next = ref.reexports.get('*') === '*'
-          ? (all ? ['*'] : [...seen].filter((name) => provides(modules, ref.resolved!, name)))
-          : [...ref.reexports].filter(([outer]) => all || seen.has(outer)).map(([, inner]) => inner)
-        if (next.length === 0) continue
-      } else if (bundled) {
-        const locals = [...module.imported].filter(([, from]) => from.ref === ref).map(([local]) => local)
-        if (locals.length > 0 && !locals.some((local) => bundled.has(local))) continue
-      }
-      queue.push({ path: ref.resolved, names: next, route: [...route, ref.resolved] })
-    }
-  }
-  return routes
-}
-
-/** 이 파일이나, 이 파일이 다시 내보내는 파일이 그 이름을 내보내는지 */
-function provides(modules: Map<string, Module>, path: string, name: string, seen = new Set<string>()): boolean {
-  const module = modules.get(path)
-  if (!module || seen.has(path)) return false
-  seen.add(path)
-  let found = false
-  for (const statement of module.ast.body as Node[]) {
-    if (statement.type === 'ExportDefaultDeclaration') found ||= name === 'default'
-    if (statement.type !== 'ExportNamedDeclaration') continue
-    for (const s of statement.specifiers as Node[]) found ||= (s.exported.name ?? s.exported.value) === name
-    if (statement.declaration) walk(statement.declaration, (node) => {
-      if (/^(Function|Class)Declaration$/.test(node.type)) {
-        found ||= node.id?.name === name
-        return false
-      }
-      if (node.type === 'VariableDeclarator') {
-        walk(node.id, (id) => { found ||= id.type === 'Identifier' && id.name === name })
-        return false
-      }
-      return undefined
-    })
-  }
-  return found || module.imports.some((ref) => ref.reexports?.get('*') === '*' && ref.resolved !== undefined && provides(modules, ref.resolved, name, seen))
-}
-
-/** 브라우저에 남는 구문. pages의 데이터 함수와, 그 함수만 쓰던 선언은 빌드할 때 빠진다. */
-function bundledStatements(module: Module): Node[] {
-  const all = children(module.ast)
-  if (!isPage(module.path)) return all
-  const namesOf = (declaration: Node | undefined): string[] => (declaration?.declarations as Node[] | undefined)?.map((d) => (d.id.name as string | undefined) ?? '') ?? [declaration?.id?.name ?? '']
-  const uses = new Map(all.map((statement) => {
-    const names = new Set<string>()
-    walk(statement, (node) => { if (node.type === 'Identifier' || node.type === 'JSXIdentifier') names.add(node.name) })
-    return [statement, names]
-  }))
-  const removed = new Set(all.filter((s) => s.type === 'ExportNamedDeclaration' && NOT_BUNDLED.test(namesOf(s.declaration)[0]!)))
-  for (let before = -1; before !== removed.size;) {
-    before = removed.size
-    for (const statement of all) {
-      if (removed.has(statement) || !/^(Variable|Function|Class)Declaration$/.test(statement.type)) continue
-      const names = namesOf(statement)
-      const usedBy = (list: Iterable<Node>) => [...list].some((other) => other !== statement && names.some((name) => uses.get(other)!.has(name)))
-      if (names.every(Boolean) && usedBy(removed) && !usedBy(all.filter((s) => !removed.has(s)))) removed.add(statement)
-    }
-  }
-  return all.filter((statement) => !removed.has(statement))
-}
-
-/** 브라우저에 남는 코드만 본다. */
-function walkBundled(module: Module, visit: (node: Node) => void) {
-  for (const statement of bundledStatements(module)) {
-    walk(statement, (node) => {
-      if (node.type === 'ImportDeclaration') return false
-      visit(node)
-      return undefined
-    })
-  }
-}
-
-function bundledNames(module: Module): Set<string> {
-  const names = new Set<string>()
-  walkBundled(module, (node) => {
-    if (node.type === 'Identifier' || node.type === 'JSXIdentifier') names.add(node.name)
-  })
-  return names
-}
-
 /** 실행 코드의 문자열에 든 비밀 키의 위치. 주석은 빌드할 때 빠지므로 제외한다. */
-function bundledSecrets(module: Module): number[] {
+function keptSecrets(module: Module, kept: Node[]): number[] {
   const offsets: number[] = []
-  walkBundled(module, (node) => {
+  // 대부분의 파일에는 키가 없다. 구문 트리를 훑는 것보다 원문을 먼저 보는 것이 빠르다.
+  if (!hasSecret(module.content)) return offsets
+  for (const root of kept) walk(root, (node) => {
     if (/^(StringLiteral|TemplateElement|JSXText)$/.test(node.type))
       for (const offset of findSecrets(module.content.slice(node.start, node.end))) offsets.push(node.start + offset)
   })
   return offsets
+}
+
+/** next.config의 env를 거쳐 브라우저 코드에 들어가는 값 */
+function configLeaks(files: SourceFile[], modules: Map<string, Module>) {
+  const configs = [...modules.values()].filter(({ path }) => isConfig(path))
+  const folders = new Set(files.filter(({ path }) => isConfig(path)).map(({ path }) => folderOf(path)))
+  /** 파일이 속한 앱의 폴더 */
+  const appOf = (path: string) => {
+    for (let folder = folderOf(path); ; folder = folderOf(folder)) if (folders.has(folder) || !folder) return folder
+  }
+  return configs.flatMap((config) => {
+    const secrets = readConfigEnv(config, files).map((entry) => ({ entry, secret: hasSecret(entry.text) }))
+      .filter(({ entry, secret }) => secret || (entry.source !== 'literal' && !isPublicKey(entry.text) && /SERVICE_ROLE|SECRET/.test(`${entry.name} ${entry.from}`)))
+    if (secrets.length === 0) return []
+    const browser = browserFiles(modules, files, (path) => appOf(path) === folderOf(config.path))
+    const uses = [...browser].map(([path, { route, kept }]) => ({ route, names: envUses(modules.get(path)!, kept) }))
+    return secrets.flatMap(({ entry, secret }) => {
+      const use = uses.find(({ names }) => names.get(entry.name)) ?? uses.find(({ names }) => names.has(entry.name))
+      return use ? [{ config, entry, route: use.route, exposed: secret && use.names.get(entry.name) === true }] : []
+    })
+  })
 }

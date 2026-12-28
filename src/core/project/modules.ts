@@ -13,6 +13,8 @@ export interface ImportRef {
   missing?: boolean
   /** 가져온 이름. '*'는 전부 */
   names: string[]
+  /** import()나 require로 불러온다. */
+  dynamic?: boolean
   /** 다시 내보내기만 하는 구문. 내보내는 이름 → 원래 이름. export *는 '*' → '*' */
   reexports?: Map<string, string>
 }
@@ -146,7 +148,7 @@ function readImports(program: Node, resolve: Resolve): Pick<Module, 'imports' | 
     const dynamic = node.type === 'ImportExpression' ? node.source
       : node.type === 'CallExpression' && (node.callee.type === 'Import' || (node.callee.type === 'Identifier' && node.callee.name === 'require')) ? node.arguments[0] : undefined
     if (dynamic?.type === 'StringLiteral') {
-      required.set(node, add(dynamic.value, ['*']))
+      required.set(node, Object.assign(add(dynamic.value, ['*']), { dynamic: true }))
     }
     if (node.type === 'VariableDeclarator' && node.init) declarators.push(node)
     return undefined
