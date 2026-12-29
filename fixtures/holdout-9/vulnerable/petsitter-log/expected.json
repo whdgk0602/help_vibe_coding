@@ -1,0 +1,11 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.sitters", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.sitter_reviews", "status": "needs_review" },
+    { "ruleId": "rls/write", "table": "public.sitter_reviews", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.care_reports", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": ".env.local", "status": "confirmed" },
+    { "ruleId": "secrets/hardcoded", "file": "scripts/seed-sitters.ts", "status": "needs_review" },
+    { "ruleId": "entry/no-auth", "file": "app/api/sitters/verify/route.ts", "status": "needs_review" }
+  ]
+}

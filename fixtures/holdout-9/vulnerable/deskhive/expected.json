@@ -1,0 +1,10 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.workspaces", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.customers", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.customers", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.workspace_invites", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": "next.config.mjs", "status": "confirmed" },
+    { "ruleId": "entry/no-auth", "file": "app/api/customers/[id]/route.ts", "status": "needs_review" }
+  ]
+}

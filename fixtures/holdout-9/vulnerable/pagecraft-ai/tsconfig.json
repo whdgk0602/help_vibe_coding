@@ -1,0 +1,7 @@
+{
+  "compilerOptions": {
+    "strict": true, "noEmit": true, "module": "esnext", "moduleResolution": "bundler",
+    "jsx": "preserve", "esModuleInterop": true, "paths": { "@/*": ["./src/*"] }
+  },
+  "include": ["src"]
+}

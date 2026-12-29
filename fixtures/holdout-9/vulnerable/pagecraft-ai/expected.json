@@ -1,0 +1,11 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.pages", "status": "needs_review" },
+    { "ruleId": "rls/insert", "table": "public.credit_ledger", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.subscriptions", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.subscriptions", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.subscriptions", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": "src/lib/supabase.ts", "status": "confirmed" },
+    { "ruleId": "entry/no-auth", "file": "src/app/api/webhooks/stripe/route.ts", "status": "needs_review" }
+  ]
+}

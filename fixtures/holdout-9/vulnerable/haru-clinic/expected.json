@@ -1,0 +1,9 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.doctors", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.reservations", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.reservations", "status": "reproduced" },
+    { "ruleId": "secrets/hardcoded", "file": "lib/supabase/admin.ts", "status": "needs_review" },
+    { "ruleId": "entry/no-auth", "file": "app/admin/reservations/actions.ts", "status": "needs_review" }
+  ]
+}
