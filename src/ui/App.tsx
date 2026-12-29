@@ -28,19 +28,21 @@ export function App() {
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const openedGroups = useRef(new Set<string>())
   const engine = useRef<EngineClient | null>(null)
+  // 화면이 뜨자마자 누르면 아래의 useEffect보다 먼저 쓰인다. 없으면 그때 만든다.
+  const getEngine = useCallback(() => engine.current ??= new EngineClient(createWorker), [])
   const reading = useRef<{ cancel: () => void } | null>(null)
   const main = useRef<HTMLElement>(null)
 
   useEffect(() => {
-    const client = new EngineClient(createWorker)
-    engine.current = client
+    const client = getEngine()
     // 읽는 동안 DB를 준비해 둔다. 실패하면 버튼을 눌렀을 때 다시 시도하고 알린다.
     client.warm().catch(() => {})
     return () => {
       reading.current?.cancel()
       client.dispose()
+      engine.current = null
     }
-  }, [])
+  }, [getEngine])
 
   // 다른 화면에 파일을 놓아도 브라우저가 그 파일을 열면서 결과를 버리지 않게 한다.
   useEffect(() => {
@@ -76,12 +78,12 @@ export function App() {
 
   const run = useCallback(async (project: Project, publicTables: string[]) => {
     try {
-      const scan = await engine.current!.scan(project.files, publicTables, (step, done, total) => dispatch({ type: 'progressed', step, done, total }))
+      const scan = await getEngine().scan(project.files, publicTables, (step, done, total) => dispatch({ type: 'progressed', step, done, total }))
       dispatch({ type: 'scanned', scan })
     } catch (error) {
       if (!isCancelled(error)) dispatch({ type: 'failed', message: errorMessage(error) })
     }
-  }, [])
+  }, [getEngine])
 
   const start = () => {
     clearHash()
@@ -121,7 +123,7 @@ export function App() {
   const verify = async (current: ResultState, table: string, fixSql: string) => {
     dispatch({ type: 'verified', table, verification: { status: 'running', sql: fixSql } })
     try {
-      const result = await engine.current!.verify(current.project.files, table, fixSql, current.scan)
+      const result = await getEngine().verify(current.project.files, table, fixSql, current.scan)
       dispatch({ type: 'verified', table, verification: { status: 'done', sql: fixSql, result } })
     } catch (error) {
       if (!isCancelled(error)) dispatch({ type: 'verified', table, verification: { status: 'error', sql: fixSql, message: errorMessage(error) } })
@@ -129,8 +131,8 @@ export function App() {
   }
 
   const restart = () => {
-    engine.current!.cancel()
-    engine.current!.warm().catch(() => {})
+    getEngine().cancel()
+    getEngine().warm().catch(() => {})
     dispatch({ type: 'restarted' })
   }
 
@@ -145,7 +147,7 @@ export function App() {
         {state.screen === 'progress' && (
           <ProgressScreen {...state} onCancel={() => {
             reading.current?.cancel()
-            engine.current!.cancel()
+            getEngine().cancel()
             dispatch({ type: 'cancelled' })
           }} />
         )}
