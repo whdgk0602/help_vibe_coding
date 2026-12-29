@@ -1,4 +1,5 @@
 import type { Catalog, Policy, TableInfo } from './catalog'
+import { guardJoin } from './join'
 import { RULE_OPERATIONS } from './judge'
 import { calledFunctions, mentionsMetadata, trustingPolicies } from './metadata'
 import { clauseOf, openPolicies, policiesFor, rowCondition } from './policy'
@@ -18,6 +19,13 @@ export function buildFix(table: TableInfo, findings: Finding[], attacks: AttackR
     if (open.length === 0) return { guidance: compare }
     const rest = buildFix(table, findings, attacks.filter((a) => !a.elsewhere), catalog)
     return { ...rest, guidance: `${rest.guidance} ${compare}` }
+  }
+  const joined = open.find((a) => a.joined)?.joined
+  if (joined) {
+    const guard = `${guardJoin(joined)} 본인만 접근하게 바꾸면 정상적인 회원까지 막혀 SQL을 자동으로 만들지 않았습니다.`
+    if (open.every((a) => a.joined)) return { guidance: guard }
+    const rest = buildFix(table, findings, attacks.filter((a) => !a.joined), catalog)
+    return { ...rest, guidance: `${rest.guidance} ${guard}` }
   }
   if (!open.some((a) => a.metadata || a.promoted)) return ownerFix(table, findings, attacks)
 

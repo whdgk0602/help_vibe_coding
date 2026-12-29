@@ -10,7 +10,7 @@ export interface Group {
 const MIN = 4
 const REVIEW: Record<string, string> = {
   'entry/no-auth': '로그인 확인을 살펴봐야 할 서버 코드', 'secrets/hardcoded': '비밀 키가 적힌 곳', 'secrets/public-name': '비밀 키로 보이는 공개 변수',
-  'rls/read': '다른 사람이 읽을 수 있는 테이블', 'rls/roster': '명단으로 권한을 정하는 테이블',
+  'rls/read': '다른 사람이 읽을 수 있는 테이블', 'rls/roster': '명단으로 권한을 정하는 테이블', 'rls/join': '회원이 스스로 들어가면 데이터가 열리는 테이블',
   'rls/write': '다른 사람이 고치거나 지울 수 있는 테이블', 'rls/insert': '다른 사람이 추가할 수 있는 테이블',
   'rls/view': '접근 제한을 우회할 수 있는 뷰', 'rls/definer': '접근 제한을 우회할 수 있는 함수',
   'rls/no-policy': '정책이 없어 아무도 쓸 수 없는 테이블', 'rls/policy-error': '접근 정책이 오류를 일으키는 테이블',

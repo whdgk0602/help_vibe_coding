@@ -42,6 +42,21 @@ export interface AttackResult {
   }
   /** 다른 조직에서만 권한이 있는 회원으로 성공함. values는 그 조직에서 가진 역할 */
   elsewhere?: { table: string; organization: string; column: string; values: Record<string, string> }
+  /** 회원이 스스로 같은 조직에 들어갔을 때만 성공함. raised가 아니면 들어가기만 해도 열리므로 roster도 함께 있다. */
+  joined?: {
+    /** 구성원 테이블 */
+    table: string
+    /** 들어간 조직의 테이블과, 구성원 테이블에서 그것을 가리키는 컬럼 */
+    parent: string
+    column: string
+    by: 'insert' | 'update'
+    /** 들어가면서 함께 적은 역할이나 상태 */
+    values: Record<string, string>
+    /** 적은 값이 기본값과 다르다. 스스로 권한을 준 것이다. */
+    raised: boolean
+    /** 회원이 그 조직을 볼 수 있음. 아니면 id를 따로 알아야 한다. */
+    visible: boolean
+  }
   code?: string
   message?: string
 }

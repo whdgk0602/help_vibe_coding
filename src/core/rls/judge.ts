@@ -1,4 +1,5 @@
 import { type Catalog, sensitiveLabel, type TableInfo } from './catalog'
+import { guardJoin } from './join'
 import { metadataClaims } from './metadata'
 import type { MigrationFailure } from './migrate'
 import { type Promotions, untestedPrivileges } from './promotion'
@@ -41,7 +42,7 @@ export function judge(input: JudgeInput): Finding[] {
     const attacks = input.attacks.filter((attack) => attack.table === table.name)
     findings.push(...policyFindings(table, attacks), ...RULES.map((rule) => judgeAccess(rule, table, attacks, input)))
   }
-  findings.push(...rosterFindings(input))
+  findings.push(...rosterFindings(input), ...joinFindings(input))
 
   const known = new Set(input.catalog.tables.map((table) => table.name))
   const lost = new Set(input.failures.flatMap((f) => (typeof f.scope === 'object' && 'tables' in f.scope ? f.scope.tables : [])))
@@ -119,16 +120,17 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
   const operations: readonly Operation[] = RULE_OPERATIONS[rule]
   const attacks = all.filter((a) => operations.includes(a.operation))
   const hostile = attacks.filter((a) => a.actor !== 'userA' && !a.roster)
-  const rosters = [...new Set(attacks.filter((a) => a.actor === 'userB' && a.roster).map((a) => `${short(a.roster!)}${rolesOf([a])}`))]
+  const rosters = [...new Set(attacks.filter((a) => a.actor === 'userB' && a.roster && !a.joined).map((a) => `${short(a.roster!)}${rolesOf([a])}`))]
+  const joiners = [...new Set(attacks.flatMap((a) => (a.roster && a.joined ? [`${describeJoin(a.joined, ['추가한', '바꾼'])} 회원`] : [])))]
   const allowed = hostile.filter((a) => a.outcome === 'allowed' && !a.blind && !a.condition)
   const name = short(table.name)
   const base = { id: `${rule}:${table.name}`, ruleId: rule, evidence: asEvidence(attacks) }
 
   if (allowed.length > 0 && !(rule === 'rls/read' && input.publicTables.has(table.name))) {
     const placed = allowed.every((a) => a.elsewhere) ? allowed[0]!.elsewhere : undefined
-    const claims = allowed.every((a) => a.metadata || a.promoted) ? describeChange(allowed) : undefined
+    const claims = allowed.every((a) => a.metadata || a.promoted || a.joined) ? describeChange(allowed) : undefined
     const by = claims ? ` ${claims}` : ''
-    const because = claims ? `${describeCause(allowed)} 회원이 스스로 바꿀 수 있습니다. ` : placed ? describePlace(placed) : ''
+    const because = claims ? `${describeCause(allowed)} ` : placed ? describePlace(placed) : ''
     const member = placed ? `다른 ${short(placed.organization)}에 속한 회원` : '다른 회원'
     const who = allowed.some((a) => a.actor === 'anon') ? '비회원' : member
     if (rule === 'rls/read') {
@@ -174,9 +176,9 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
   const parentUntested = !isPublicRead && !blocked && table.rlsEnabled && table.policies.every((policy) => policy.permissive) ? hostile.find((a) => a.untested)?.untested : undefined
   if (allowed.length === 0 && (conditional || untested || parentUntested)) {
     const verb = RULE_LABEL[rule]
-    return { ...base, status: 'needs_review', severity: conditional && (rule !== 'rls/read' || conditional.metadata || conditional.promoted) ? 'high' : 'low',
+    return { ...base, status: 'needs_review', severity: conditional && (rule !== 'rls/read' || conditional.metadata || conditional.promoted || conditional.joined) ? 'high' : 'low',
       title: conditional ? `특정 상태의 ${name} 데이터는 다른 사람도 ${verb}할 수 있습니다.` : `${name}의 ${verb} 정책이 소유자를 확인하지 않습니다.`,
-      impact: `${conditional?.metadata || conditional?.promoted ? `${describeCause([conditional])} 회원이 스스로 바꿀 수 있습니다. 회원이 ${describeChange([conditional])} 접근했습니다. ` : ''}${conditional ? '이 조건을 만족하는 행에 접근했습니다' : '이 조건을 만족하는 행으로는 시험하지 못했습니다'}: ${conditional?.condition ?? untested ?? parentUntested}`,
+      impact: `${conditional?.metadata || conditional?.promoted || conditional?.joined ? `${describeCause([conditional])} 회원이 ${describeChange([conditional])} 접근했습니다. ` : ''}${conditional ? '이 조건을 만족하는 행에 접근했습니다' : '이 조건을 만족하는 행으로는 시험하지 못했습니다'}: ${conditional?.condition ?? untested ?? parentUntested}`,
       fix: { guidance: '이 조건의 데이터를 다른 사람이 다뤄도 되는지 확인하세요. 아니라면 정책에 소유자 조건을 추가하세요.' } }
   }
 
@@ -199,7 +201,7 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
     return inconclusive(rule, table.name, `공격 시도가 접근 제한과 다른 이유로 실패했습니다: ${error.message}`, attacks)
   return { ...base, status: 'passed',
     title: allowed.length > 0 ? `${name}의 읽기는 공개 의도로 지정했습니다.` : `${name}에서 다른 사람의 ${RULE_LABEL[rule]} 시도를 막았습니다.`,
-    impact: rosters.length > 0 ? `다만 ${rosters.join(', ')} 명단에 있는 회원은 접근할 수 있습니다.` : '이 점검에서는 문제가 나오지 않았습니다.' }
+    impact: rosters.length + joiners.length > 0 ? `다만 ${[...(rosters.length > 0 ? [`${rosters.join(', ')} 명단에 있는 회원`] : []), ...joiners].join('과 ')}은 접근할 수 있습니다.` : '이 점검에서는 문제가 나오지 않았습니다.' }
 }
 
 const USE_APP_METADATA = '회원이 바꿀 수 없는 app_metadata나 권한 테이블로 확인하세요. app_metadata는 서버에서만 바꿀 수 있습니다.'
@@ -208,7 +210,7 @@ const LOCK_COLUMN = '권한을 정하는 컬럼은 회원이 고치지 못하게
 
 function trusting(base: Pick<Finding, 'id' | 'ruleId' | 'evidence'>, name: string, verb: string, attacks: AttackResult[]): Finding {
   return { ...base, status: 'needs_review', severity: 'high', title: `회원이 ${describeChange(attacks)} ${name}의 데이터를 ${verb} 수 있습니다.`,
-    impact: '정책은 접근을 제한하려 하지만, 확인하는 값을 회원이 스스로 바꿀 수 있습니다.', fix: { guidance: attacks.some((a) => a.metadata) ? USE_APP_METADATA : LOCK_COLUMN } }
+    impact: '정책은 접근을 제한하려 하지만, 확인하는 값을 회원이 스스로 바꿀 수 있습니다.', fix: { guidance: attacks.some((a) => a.metadata) ? USE_APP_METADATA : attacks[0]!.joined ? guardJoin(attacks[0]!.joined) : LOCK_COLUMN } }
 }
 
 const describeValues = (all: Record<string, string | boolean>[]) =>
@@ -224,6 +226,7 @@ function describeChange(attacks: AttackResult[]): string {
       const same = promoted.filter((p) => p.table === table)
       return `자기 ${short(table)} 행을 ${same[0]!.by === 'insert' ? '추가해' : '바꿔'}(${describeValues(same.map((p) => p.values))})`
     }),
+    ...new Set(attacks.flatMap(({ joined }) => (joined ? [`${describeJoin(joined)}(${describeValues([joined.values])})`] : []))),
   ].join(' 또는 ')
 }
 
@@ -234,8 +237,18 @@ function describeCause(attacks: AttackResult[]): string {
     ...[...new Set(promoted.map((p) => p.table))].map((table) =>
       `${short(table)}의 ${[...new Set(promoted.filter((p) => p.table === table).flatMap((p) => Object.keys(p.values)))].join(', ')} 값`),
   ]
-  return `${causes.join('와 ')}${causes.at(-1)!.endsWith('값') ? '은' : '는'}`
+  const joined = attacks.find((a) => a.joined)?.joined
+  return [
+    causes.length > 0 && `${causes.join('와 ')}${causes.at(-1)!.endsWith('값') ? '은' : '는'} 회원이 스스로 바꿀 수 있습니다.`,
+    joined && `회원이 ${objectOf(short(joined.parent))} 마음대로 골라 ${joined.by === 'insert' ? `자기 ${short(joined.table)} 행을 추가` : `자기 ${short(joined.table)} 행을 수정`}하면서 ${Object.keys(joined.values).join(', ')} 값까지 정할 수 있습니다.${needsId(joined)}`,
+  ].filter(Boolean).join(' ')
 }
+
+const describeJoin = ({ table, column, by }: NonNullable<AttackResult['joined']>, [added, moved] = ['추가해', '바꿔']) =>
+  `자기 ${short(table)} 행${by === 'insert' ? `을 ${added}` : `의 ${column} 값을 ${moved}`}`
+
+const needsId = ({ parent, visible }: NonNullable<AttackResult['joined']>) =>
+  visible ? '' : ` 다만 회원에게 ${short(parent)} 목록이 보이지 않아 들어갈 곳의 id를 알아야 합니다. id는 주소나 공유 링크로 알려질 수 있습니다.`
 
 /** 예: (role: admin) */
 function rolesOf(attacks: AttackResult[]): string {
@@ -249,7 +262,7 @@ const describePlace = ({ table, organization, column, values }: NonNullable<Atta
 /** 권한 명단에 있을 때만 남의 데이터에 접근할 수 있었던 테이블을 명단별로 알린다. */
 function rosterFindings({ catalog, attacks }: JudgeInput): Finding[] {
   return catalog.tables.flatMap(({ name }) => {
-    const inside = attacks.filter((a) => a.actor === 'userB' && a.roster === name)
+    const inside = attacks.filter((a) => a.actor === 'userB' && a.roster === name && !a.joined)
     if (inside.length === 0) return []
     const tables = [...new Set(inside.map((a) => short(a.table)))]
     const other = inside.find((a) => a.elsewhere)?.elsewhere
@@ -260,6 +273,23 @@ function rosterFindings({ catalog, attacks }: JudgeInput): Finding[] {
     return [review('rls/roster', name, `${short(name)} 명단에 있는 회원은 다른 사람의 데이터에 접근할 수 있습니다.`,
       `관리자 명단이라면 정상입니다. 접근할 수 있었던 테이블: ${tables.join(', ')}`,
       '누가 이 명단에 들어갈 수 있는지 확인하세요. 일반 회원도 들어간다면 정책에 소유자 조건을 추가하세요.', inside)]
+  })
+}
+
+const OPERATION_LABEL: Record<Operation, string> = { select: '읽기', insert: '추가', update: '수정', delete: '삭제' }
+
+/** 스스로 들어가기만 하면 남의 데이터에 접근할 수 있었던 구성원 테이블을 알린다. 공개 모임과는 구분하지 못한다. */
+function joinFindings({ catalog, attacks, publicTables }: JudgeInput): Finding[] {
+  return catalog.tables.flatMap(({ name }) => {
+    const inside = attacks.filter((a) => a.roster === name && a.joined && !(a.operation === 'select' && publicTables.has(a.table)))
+    const joined = inside[0]?.joined
+    if (!joined) return []
+    const parent = short(joined.parent)
+    const opened = [...Map.groupBy(inside, (a) => a.table)].map(([table, all]) => `${short(table)}(${[...new Set(all.map((a) => OPERATION_LABEL[a.operation]))].join(', ')})`)
+    const harmful = inside.some((a) => a.operation !== 'select' || labelsOf(a).length > 0)
+    return [{ ...review('rls/join', name, `회원이 ${describeJoin(joined, ['추가하면', '바꾸면'])} 다른 ${parent}의 데이터에 접근할 수 있습니다.`,
+      `공개 모임이나 수강 신청처럼 누구나 들어와도 된다면 정상입니다. 그 뒤 접근할 수 있었던 테이블: ${opened.join(', ')}.${needsId(joined)}`,
+      `아무나 들어오면 안 된다면 막아야 합니다. ${guardJoin(joined)}`, inside), severity: harmful ? 'high' as const : 'medium' as const }]
   })
 }
 

@@ -1,0 +1,10 @@
+{
+  "findings": [
+    {
+      "ruleId": "rls/read",
+      "table": "public.customers",
+      "status": "reproduced"
+    }
+  ],
+  "fixable": []
+}

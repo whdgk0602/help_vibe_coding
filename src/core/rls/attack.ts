@@ -2,6 +2,7 @@ import type { PGlite } from '@electric-sql/pglite'
 import type { Catalog, Policy, TableInfo } from './catalog'
 import { clauseOf, openBranches, openPolicies, policiesFor, stateFor } from './policy'
 import { type Claims, metadataClaims, type MetadataFunction, trustingPolicies } from './metadata'
+import { type Join, joinsFor } from './join'
 import type { Count } from './migrate'
 import { type Membership, membershipsFor } from './organization'
 import { bothStates, type ParentState, type ParentStates, parentStates, unique } from './parent'
@@ -23,14 +24,14 @@ interface Roster {
 }
 
 /** 준비된 테이블을 모두 공격한다. only를 주면 그 테이블들만 공격한다. */
-export async function attackAll(db: PGlite, catalog: Catalog, seeded: SeedResult, promotions: Promotions, only?: Set<string>, onCount?: Count): Promise<AttackResult[]> {
+export async function attackAll(db: PGlite, catalog: Catalog, seeded: SeedResult, promotions: Promotions, joins: Join[], only?: Set<string>, onCount?: Count): Promise<AttackResult[]> {
   const rosters = await findRosters(db, catalog, seeded)
   const results: AttackResult[] = []
   for (const [i, table] of catalog.tables.entries()) {
     onCount?.(i + 1, catalog.tables.length)
     const rows = seeded.tables.get(table.name)
     if (rows && (!only || only.has(table.name)))
-      results.push(...(await attackTable(db, table, rows, rosters, catalog.metadataFunctions, (operation) => promotionsFor(table, operation, catalog, promotions), relatedTo(table, catalog), (operation) => membershipsFor(table, operation, catalog, seeded))))
+      results.push(...(await attackTable(db, table, rows, rosters, catalog.metadataFunctions, (operation) => promotionsFor(table, operation, catalog, promotions), relatedTo(table, catalog), (operation) => membershipsFor(table, operation, catalog, seeded), (operation) => joinsFor(table, operation, catalog, joins))))
   }
   return results
 }
@@ -60,11 +61,12 @@ const contextFor = (db: PGlite, table: TableInfo, seed: SeedTable, actor: Actor,
  * 정책이 부모 행의 상태를 보면 그 상태로 바꾼 뒤에도 시도해 parent로 표시한다.
  * 정책이 user_metadata를 믿으면 B가 자기 값을 바꾼 상태로도 시도해 metadata로 표시한다.
  * 그래도 막히면 B가 자기 행의 권한 값을 바꾼 뒤 시도해 promoted로 표시한다.
- * 끝까지 막히면 B가 다른 조직에서 권한이 있는 회원인 상태로 시도해 elsewhere로 표시한다.
+ * 그래도 막히면 B가 다른 조직에서 권한이 있는 회원인 상태로 시도해 elsewhere로 표시한다.
+ * 끝까지 막히면 B가 스스로 A의 조직에 들어간 뒤 시도해 joined로 표시한다.
  */
 export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable, rosters: Roster[] = [], functions: MetadataFunction[] = [],
   promotions: (operation: Operation) => Promotion[] = () => [], related: (operation: Operation) => ParentStates = () => ({ states: [], untested: [] }),
-  memberships: (operation: Operation) => Membership[] = () => []): Promise<AttackResult[]> {
+  memberships: (operation: Operation) => Membership[] = () => [], joins: (operation: Operation) => Join[] = () => []): Promise<AttackResult[]> {
   const results: AttackResult[] = []
   for (const actor of ACTORS) {
     // A를 명단에서 찾아야 소유자가 정해지는 테이블이면 A는 명단에 남는다.
@@ -102,6 +104,7 @@ export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable,
           if (!success.roster) break
         }
       }
+      if (closed()) main.push(...(await withJoin(joins(operation), context, (member) => leaving(away.filter(({ name }) => name !== member)), operation, run)))
       results.push(...main)
     }
   }
@@ -223,6 +226,18 @@ async function withPromotion(context: Context, operation: Operation, run: Attemp
     for (const { setup, first, promoted } of promotions) {
       const success = (await run({ ...changed, members: changed.members + setup, first })).find((r) => r.outcome === 'allowed' && !r.blind)
       if (success) return [{ ...success, promoted, ...(clause && { condition: clause }) }]
+    }
+  }
+  return []
+}
+
+/** B가 스스로 A의 조직에 들어간 뒤 다시 시도한다. 들어갈 명단에서 B를 미리 빼지는 않는다. */
+async function withJoin(joins: Join[], context: Context, leaving: (member: string) => string, operation: Operation, run: Attempt): Promise<AttackResult[]> {
+  if (joins.length === 0) return []
+  for (const { clause, changed } of statesFor(context, operation, policiesFor(context.table, operation))) {
+    for (const { joined, setup, first } of joins) {
+      const success = (await run({ ...changed, members: leaving(joined.table) + setup, first })).find((r) => r.outcome === 'allowed' && !r.blind)
+      if (success) return [{ ...success, joined, ...(!joined.raised && { roster: joined.table }), ...(clause && { condition: clause }) }]
     }
   }
   return []
