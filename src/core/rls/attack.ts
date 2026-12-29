@@ -235,8 +235,11 @@ async function withPromotion(context: Context, operation: Operation, run: Attemp
 async function withJoin(joins: Join[], context: Context, leaving: (member: string) => string, operation: Operation, run: Attempt): Promise<AttackResult[]> {
   if (joins.length === 0) return []
   for (const { clause, changed } of statesFor(context, operation, policiesFor(context.table, operation))) {
+    const opens = async (tried: Context) => (await run(tried)).find((r) => r.outcome === 'allowed' && !r.blind)
+    // 행의 상태만으로 이미 열리면 들어간 덕분이 아니다.
+    if (clause && await opens(changed)) continue
     for (const { joined, setup, first } of joins) {
-      const success = (await run({ ...changed, members: leaving(joined.table) + setup, first })).find((r) => r.outcome === 'allowed' && !r.blind)
+      const success = await opens({ ...changed, members: leaving(joined.table) + setup, first })
       if (success) return [{ ...success, joined, ...(!joined.raised && { roster: joined.table }), ...(clause && { condition: clause }) }]
     }
   }

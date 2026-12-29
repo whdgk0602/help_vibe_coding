@@ -104,6 +104,17 @@ describe('들어간 뒤의 판정', () => {
     expect((await run(`${joins.a1_self} create policy all_orgs on orgs for select using (true);`)).get('join:public.members')!.impact).not.toContain('id를 알아야')
   })
 
+  test('들어가지 않아도 열리는 상태를 들어간 덕분으로 보지 않는다', async () => {
+    const { get } = await run(`${joins.s5_memberrole.replace('body text', 'body text, published boolean not null default false')} create policy pub on records for select using (published);`)
+    expect(get('read:public.records')!.status).toBe('needs_review')
+    expect(get('join:public.members')).toBeUndefined()
+  })
+
+  test('들어간 회원에게 특정 상태의 행만 열리면 알린다', async () => {
+    const { get } = await run(`${T().replace('body text', 'body text, published boolean not null default false')} ${SELF} ${READ().replace('using (', 'using (published and ')}`)
+    expect(get('join:public.members')!.status).toBe('needs_review')
+  })
+
   test('결제 완료로 적은 주문으로 유료 강의를 열면 재현됨', async () => {
     const { get } = await run(`create table courses(id uuid primary key default gen_random_uuid(), title text not null);
       create table orders(id uuid primary key default gen_random_uuid(), course_id uuid not null references courses, buyer_id uuid not null references auth.users, status text not null default 'pending' check (status in ('pending', 'paid')));
