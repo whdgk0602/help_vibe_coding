@@ -1,8 +1,9 @@
-import type { Catalog, Policy, TableInfo } from './catalog'
+import { type Catalog, partiesOf, type Policy, type TableInfo } from './catalog'
 import { guardJoin } from './join'
 import { RULE_OPERATIONS } from './judge'
 import { calledFunctions, mentionsMetadata, trustingPolicies } from './metadata'
 import { clauseOf, openPolicies, policiesFor, rowCondition } from './policy'
+import { guardAuthor } from './roommate'
 import { ident, tableSql } from './sql'
 import type { AttackResult, Finding, Operation } from './types'
 
@@ -11,6 +12,16 @@ const ALL: Operation[] = ['select', 'insert', 'update', 'delete']
 /** 회원이 바꾼 값을 믿어 열린 것은 그 값을 못 바꾸게 하거나 다른 값을 보게 하고, 나머지 원인은 소유자 정책으로 바꾼다. */
 export function buildFix(table: TableInfo, findings: Finding[], attacks: AttackResult[], catalog: Catalog): { sql?: string; guidance: string } {
   const all = attacks.filter((a) => a.table === table.name && a.actor !== 'userA' && a.outcome === 'allowed' && !a.blind && !a.condition && !a.roster)
+  const mate = all.find((a) => a.roommate)?.roommate
+  if (mate) {
+    const guard = guardAuthor(mate, table)
+    // 추가는 여기서 고치므로 나머지 작업만 따로 고친다.
+    const others = findings.filter((f) => f.id !== `rls/insert:${table.name}`)
+    if (!others.some((f) => f.status === 'reproduced' && f.id.endsWith(`:${table.name}`))) return guard
+    const rest = buildFix(table, others, attacks.filter((a) => !a.roommate), catalog)
+    const sql = [rest.sql, guard.sql].filter(Boolean).join('\n')
+    return { ...(sql && { sql }), guidance: `${rest.guidance} ${guard.guidance}` }
+  }
   const placed = all.find((a) => a.elsewhere)?.elsewhere
   const open = all.filter((a) => !a.elsewhere)
   if (placed) {
@@ -27,12 +38,12 @@ export function buildFix(table: TableInfo, findings: Finding[], attacks: AttackR
     const rest = buildFix(table, findings, attacks.filter((a) => !a.joined), catalog)
     return { ...rest, guidance: `${rest.guidance} ${guard}` }
   }
-  if (!open.some((a) => a.metadata || a.promoted)) return ownerFix(table, findings, attacks)
+  if (!open.some((a) => a.metadata || a.promoted)) return ownerFix(table, findings, attacks, catalog)
 
   const plain = new Set(open.filter((a) => !a.metadata && !a.promoted).map((a) => a.operation))
   const others = findings.filter((f) => (RULE_OPERATIONS[f.ruleId as keyof typeof RULE_OPERATIONS] as readonly Operation[] | undefined)?.some((operation) => plain.has(operation)))
   const fixes = [
-    ...(others.some((f) => f.status === 'reproduced' && f.id.endsWith(`:${table.name}`)) ? [ownerFix(table, others, attacks)] : []),
+    ...(others.some((f) => f.status === 'reproduced' && f.id.endsWith(`:${table.name}`)) ? [ownerFix(table, others, attacks, catalog)] : []),
     ...(open.some((a) => a.metadata) ? [metadataFix(table, open, catalog)] : []),
     ...[...new Map(open.flatMap((a) => (a.promoted ? [[a.promoted.table, a.promoted] as const] : []))).values()].map((promoted) => columnFix(promoted, catalog)),
   ]
@@ -79,8 +90,11 @@ const appMetadata = (clause: string) => clause.replaceAll("'user_metadata'", "'a
  * 재현된 문제의 원인 정책만 소유자 정책으로 바꾸는 SQL을 만든다.
  * 재현되지 않은 작업의 허용 범위와 팀·관리자 정책은 그대로 둔다. 원인이나 소유자가 확실하지 않으면 안내만 한다.
  */
-function ownerFix(table: TableInfo, findings: Finding[], attacks: AttackResult[]): { sql?: string; guidance: string } {
+function ownerFix(table: TableInfo, findings: Finding[], attacks: AttackResult[], catalog: Catalog): { sql?: string; guidance: string } {
   const owner = table.owner
+  const parties = owner ? [] : partiesOf(table, catalog.tables)
+  if (parties.length > 1)
+    return { guidance: `${parties.join(', ')} 컬럼의 회원만 접근하도록 정책에 조건을 넣으세요. 읽기는 당사자 모두에게 열고, 추가·수정·삭제는 그중 누가 할 수 있는지 정해야 해서 SQL을 자동으로 만들지 않았습니다.` }
   if (!owner) return { guidance: '행의 소유자를 나타내는 컬럼을 찾지 못했습니다. 소유자 컬럼을 정한 뒤 정책에 조건을 넣으세요.' }
   if (owner.source === 'name')
     return { guidance: `이름만 보고 ${owner.column} 컬럼을 소유자로 추측했습니다. 맞다면 auth.users를 참조하는 외래 키를 추가하고 다시 점검하세요.` }

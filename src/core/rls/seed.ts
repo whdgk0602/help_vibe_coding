@@ -13,6 +13,8 @@ export interface SeedTable {
   rowB: Row
   /** A 명의로 새로 추가할 수 있음이 확인된 값. 기본값에 맡기는 컬럼은 빠져 있다. */
   insertAsA: Row
+  /** 테스트 데이터를 만들려고 더한 회원과 그 회원의 행을 가리키는 값. 결과를 셀 때 뺀다. */
+  others: Set<string>
 }
 
 export interface SeedResult {
@@ -21,6 +23,7 @@ export interface SeedResult {
   failed: Map<string, string>
   /** 가입만 해도 회원의 행이 생기는 테이블 */
   automatic: Set<string>
+  others: Set<string>
 }
 
 const MAX_ATTEMPTS = 10
@@ -28,22 +31,78 @@ const MAX_ATTEMPTS = 10
 /** 사용자 A와 B를 만들고 테이블마다 각자의 행을 하나씩 준비한다. */
 export async function seed(db: PGlite, catalog: Catalog, onCount?: Count): Promise<SeedResult> {
   await createUsers(db)
-  const result: SeedResult = { tables: new Map(), failed: new Map(), automatic: new Set() }
+  const result: SeedResult = { tables: new Map(), failed: new Map(), automatic: new Set(), others: new Set() }
   for (const [i, table] of sortByDependency(catalog.tables).entries()) {
     onCount?.(i + 1, catalog.tables.length)
     try {
-      const rowA = await prepareRow(db, table, result, USER_A)
-      const rowB = await prepareRow(db, table, result, USER_B)
-      result.tables.set(table.name, { rowA, rowB, insertAsA: {} })
-      const probe = await insertRow(db, table, result, USER_A, 3, removeRival(table, ownerValue(table, result, USER_A), rowA))
-      result.tables.set(table.name, { rowA, rowB, insertAsA: probe.input })
+      await seedTable(db, table, result)
     } catch (error) {
       result.tables.delete(table.name)
-      result.failed.set(table.name, (error as Error).message)
+      if (!(await seedWithOthers(db, table, result, catalog))) result.failed.set(table.name, (error as Error).message)
     }
   }
   await refreshRows(db, catalog, result)
   return result
+}
+
+async function seedTable(db: PGlite, table: TableInfo, result: SeedResult, fixed: Record<string, Row> = {}) {
+  const rowA = await prepareRow(db, table, result, USER_A, fixed[USER_A])
+  const rowB = await prepareRow(db, table, result, USER_B, fixed[USER_B])
+  const { others } = result
+  result.tables.set(table.name, { rowA, rowB, insertAsA: {}, others })
+  const probe = await insertRow(db, table, result, USER_A, 3, fixed[USER_A], removeRival(table, ownerValue(table, result, USER_A), rowA))
+  result.tables.set(table.name, { rowA, rowB, insertAsA: probe.input, others })
+}
+
+/**
+ * 보낸 사람과 받는 사람처럼 서로 달라야 하는 회원이 있으면 주인만 A와 B로 두고 나머지는 다른 회원으로 채운다.
+ * 작은 쪽을 먼저 적게 하는 테이블도 있어, id가 A와 B보다 큰 회원과 작은 회원을 차례로 쓴다.
+ */
+async function seedWithOthers(db: PGlite, table: TableInfo, result: SeedResult, catalog: Catalog): Promise<boolean> {
+  const columns = secondParties(table, catalog)
+  if (columns.length === 0) return false
+  for (const variant of ['9001', '7001']) {
+    try {
+      const fixed: Record<string, Row> = { [USER_A]: {}, [USER_B]: {} }
+      for (const [i, column] of columns.entries())
+        for (const [j, user] of [USER_A, USER_B].entries()) {
+          const n = 20 + i * 2 + j
+          fixed[user]![column.name] = await otherValue(db, column, `00000000-0000-4000-${variant}-${String(n).padStart(12, '0')}`, n, result, catalog)
+        }
+      await seedTable(db, table, result, fixed)
+      return true
+    } catch {
+      result.tables.delete(table.name)
+    }
+  }
+  return false
+}
+
+/** 주인이나 앞선 컬럼과 같은 테이블을 가리켜, 그대로 두면 같은 값이 들어가는 외래 키 */
+function secondParties(table: TableInfo, catalog: Catalog): Column[] {
+  const root = ({ fk }: Column, depth = 0): string => {
+    const next = catalog.tables.find((t) => t.name === fk!.table)?.columns.find((c) => c.name === fk!.column)
+    return next?.fk && depth < 10 ? root(next, depth + 1) : fk!.table
+  }
+  const owner = table.columns.find((column) => column.name === table.owner?.column)
+  const seen = new Set(owner?.fk ? [root(owner)] : [])
+  return table.columns.filter((column) => {
+    if (!column.fk || column === owner || column.generated) return false
+    const at = root(column)
+    const second = seen.has(at)
+    seen.add(at)
+    return second
+  })
+}
+
+/** 다른 회원의 id나, 그 회원이 가진 행의 값 */
+async function otherValue(db: PGlite, { fk }: Column, user: string, n: number, result: SeedResult, catalog: Catalog): Promise<string | null> {
+  await createUsers(db, [{ id: user, key: `other${n}`, n }])
+  result.others.add(user)
+  if (fk!.table === 'auth.users') return user
+  const row = await prepareRow(db, catalog.tables.find((t) => t.name === fk!.table)!, result, user, undefined, n)
+  if (row[fk!.column] != null) result.others.add(row[fk!.column]!)
+  return row[fk!.column]!
 }
 
 /** 뒤에 넣은 행의 트리거가 앞의 행을 바꿨을 수 있으므로 마지막 상태를 다시 읽는다. */
@@ -103,12 +162,14 @@ class SeedError extends Error {
   }
 }
 
-async function createUsers(db: PGlite) {
-  const user = (id: string, key: string, n: number) => {
+const TESTERS = [{ id: USER_A, key: 'a', n: 1 }, { id: USER_B, key: 'b', n: 2 }]
+
+async function createUsers(db: PGlite, users = TESTERS) {
+  const user = ({ id, key, n }: (typeof TESTERS)[number]) => {
     const meta = { name: `test-${key}`, full_name: `test-${key}`, username: `test_${key}`, user_name: `test_${key}` }
-    return `(${literal(id)}, '${key}@example.test', '010-0000-000${n}', ${literal(JSON.stringify(meta))})`
+    return `(${literal(id)}, '${key}@example.test', '010-0000-${String(n).padStart(4, '0')}', ${literal(JSON.stringify(meta))})`
   }
-  const sql = `insert into auth.users(id, email, phone, raw_user_meta_data) values ${user(USER_A, 'a', 1)}, ${user(USER_B, 'b', 2)}
+  const sql = `insert into auth.users(id, email, phone, raw_user_meta_data) values ${users.map(user).join(', ')}
     on conflict (id) do nothing;`
   try {
     await db.exec(sql)
@@ -154,7 +215,7 @@ function ownerValue(table: TableInfo, done: SeedResult, user: string): string | 
   return parent && (user === USER_A ? parent.rowA : parent.rowB)[table.owner.via.column]
 }
 
-async function prepareRow(db: PGlite, table: TableInfo, done: SeedResult, user: string): Promise<Row> {
+async function prepareRow(db: PGlite, table: TableInfo, done: SeedResult, user: string, fixed?: Row, n = user === USER_A ? 1 : 2): Promise<Row> {
   const owner = ownerValue(table, done, user)
   if (table.owner && owner != null) {
     const existing = await db.query<Row>(
@@ -165,7 +226,7 @@ async function prepareRow(db: PGlite, table: TableInfo, done: SeedResult, user: 
     }
   }
   try {
-    return (await insertRow(db, table, done, user, user === USER_A ? 1 : 2)).row
+    return (await insertRow(db, table, done, user, n, fixed)).row
   } catch (error) {
     // 설정처럼 한 줄만 들어가는 테이블은 주인이 없으므로 이미 있는 행을 함께 쓴다.
     if (table.owner || (error as SeedError).code !== '23505') throw error
@@ -180,7 +241,7 @@ const textColumns = (table: TableInfo) =>
 
 /** 값을 바꿔 가며 INSERT한다. setup이 있으면(undefined 포함) 시험만 하고 롤백한다. */
 async function insertRow(
-  db: PGlite, table: TableInfo, done: SeedResult, user: string, n: number, ...probe: [setup?: string]
+  db: PGlite, table: TableInfo, done: SeedResult, user: string, n: number, fixed: Row | undefined, ...probe: [setup?: string]
 ): Promise<{ row: Row; input: Row }> {
   const isProbe = probe.length > 0
   let lastError = new SeedError('')
@@ -188,7 +249,7 @@ async function insertRow(
     const variants = new Map<string, number>()
     let serial = n
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-      const input = buildInput(table, done, user, serial, variants, onlyRequired)
+      const input = { ...buildInput(table, done, user, serial, variants, onlyRequired), ...fixed }
       const names = Object.keys(input)
       const target = names.length === 0 ? 'default values'
         : `(${names.map(ident).join(', ')}) values (${names.map((name) => sqlValue(input[name]!)).join(', ')})`
@@ -240,7 +301,7 @@ function buildInput(
     // deleted_at, archived_at 같은 컬럼을 채우면 평범한 상태의 행이 아니게 된다.
     if (!required && /^(date|time)/.test(column.type)) continue
     if (column.fk) {
-      const value = parentValue(column, done, user)
+      const value = valueFor(column, done, user)
       if (value !== undefined) input[column.name] = value
       else if (required) throw new Error(`참조하는 테이블 ${column.fk.table}에 테스트 데이터를 만들지 못했습니다`)
       continue
@@ -263,7 +324,8 @@ function isJson(text: string): boolean {
   }
 }
 
-function parentValue(column: Column, done: SeedResult, user: string): string | null | undefined {
+/** 회원이 이 외래 키에 적을 값 */
+export function valueFor(column: Column, done: SeedResult, user: string): string | null | undefined {
   const { table, column: target } = column.fk!
   if (table === 'auth.users') return target === 'id' ? user : undefined
   const parent = done.tables.get(table)

@@ -1,0 +1,10 @@
+{
+  "findings": [
+    {
+      "ruleId": "rls/insert",
+      "table": "public.chat_messages",
+      "status": "reproduced"
+    }
+  ],
+  "fixable": ["public.chat_messages"]
+}

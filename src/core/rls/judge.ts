@@ -1,4 +1,4 @@
-import { type Catalog, sensitiveLabel, type TableInfo } from './catalog'
+import { type Catalog, partiesOf, sensitiveLabel, type TableInfo } from './catalog'
 import { guardJoin } from './join'
 import { metadataClaims } from './metadata'
 import type { MigrationFailure } from './migrate'
@@ -123,6 +123,8 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
   const rosters = [...new Set(attacks.filter((a) => a.actor === 'userB' && a.roster && !a.joined).map((a) => `${short(a.roster!)}${rolesOf([a])}`))]
   const joiners = [...new Set(attacks.flatMap((a) => (a.roster && a.joined ? [`${describeJoin(a.joined, ['추가한', '바꾼'])} 회원`] : [])))]
   const allowed = hostile.filter((a) => a.outcome === 'allowed' && !a.blind && !a.condition)
+  // 당사자가 여럿이면 주인을 하나로 정하지 못해도 남의 데이터인 것은 안다.
+  const known = table.owner !== null || partiesOf(table, input.catalog.tables).length > 1
   const name = short(table.name)
   const base = { id: `${rule}:${table.name}`, ruleId: rule, evidence: asEvidence(attacks) }
 
@@ -136,7 +138,7 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
     if (rule === 'rls/read') {
       const exposed = allowed.map((a) => ({ attack: a, labels: labelsOf(a) })).filter(({ labels }) => labels.length > 0)
       const worst = exposed.find(({ attack }) => attack.actor === 'anon') ?? exposed[0]
-      if (table.owner && worst) {
+      if (known && worst) {
         const reader = worst.attack.actor === 'anon' ? '비회원' : member
         const amount = worst.attack.owners ? `회원 ${worst.attack.owners}명의` : `데이터 ${worst.attack.affectedRows}건의`
         return { ...base, status: 'reproduced', severity: 'high',
@@ -148,11 +150,15 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
         impact: placed ? `${because}의도한 것이 아니라면 막아야 합니다.` : '게시글이나 상품처럼 공개할 데이터라면 정상입니다. 아니라면 막아야 합니다.',
         fix: { guidance: '공개할 데이터라면 "공개 의도"로 지정하세요. 아니라면 읽기 정책에 소유자 조건을 추가하세요.' } }
     }
-    if (!table.owner && claims) return trusting(base, name, rule === 'rls/insert' ? '추가할' : '바꿀', allowed)
-    if (!table.owner)
+    if (!known && claims) return trusting(base, name, rule === 'rls/insert' ? '추가할' : '바꿀', allowed)
+    if (!known)
       return { ...base, status: 'needs_review', severity: 'low', title: `${who}이 ${name}의 데이터를 ${rule === 'rls/insert' ? '추가할' : '바꿀'} 수 있습니다.`,
         impact: because + '행의 소유자를 알 수 없어 의도한 동작인지 판단하지 못했습니다.',
         fix: { guidance: '누가 이 데이터를 바꿀 수 있어야 하는지 정하고, 정책에 그 조건을 넣으세요.' } }
+    const mate = allowed.every((a) => a.roommate) ? allowed[0]!.roommate : undefined
+    if (mate)
+      return { ...base, status: 'reproduced', severity: 'medium', title: `${mate.parent ? `같은 ${short(mate.parent)}에 있는 회원이` : '상대 회원이'} ${name}에 다른 회원 이름으로 데이터를 추가했습니다.`,
+        impact: `추가 정책이 ${mate.column} 컬럼을 확인하지 않아, 상대가 하지 않은 말을 한 것처럼 꾸며 낼 수 있습니다.` }
     if (rule === 'rls/insert')
       return { ...base, status: 'reproduced', severity: 'medium', title: `${who}이${by} ${name}에 다른 회원 명의로 데이터를 추가했습니다.`,
         impact: because + '다른 사람이 쓴 것처럼 데이터를 꾸며 낼 수 있습니다.' }

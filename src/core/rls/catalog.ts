@@ -169,6 +169,10 @@ const OWNER_NAMES = ['user_id', 'owner_id', 'author_id', 'created_by', 'profile_
 /** 행의 주인이 아니라 처리한 사람을 적는 컬럼 */
 const HANDLER = /^(updated|modified|edited|reviewed|approved|granted|deleted)_?by(_id)?$/i
 
+/** 이 행의 당사자인 회원을 가리키는 컬럼 */
+export const partiesOf = (table: TableInfo, tables: TableInfo[]): string[] =>
+  table.columns.filter((column) => pointsToUser(column, tables) && !HANDLER.test(column.name)).map((column) => column.name)
+
 function inferOwner(table: TableInfo, tables: TableInfo[]): Owner | null {
   const elsewhere = table.columns.filter((column) => column.fk && !pointsToUser(column, tables)).map((column) => column.name)
   const inPolicy = table.columns

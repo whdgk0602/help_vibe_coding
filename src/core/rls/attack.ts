@@ -7,6 +7,7 @@ import type { Count } from './migrate'
 import { type Membership, membershipsFor } from './organization'
 import { bothStates, type ParentState, type ParentStates, parentStates, unique } from './parent'
 import { type Promotion, type Promotions, promotionsFor, permitted } from './promotion'
+import { type Roommate, roommatesFor } from './roommate'
 import { grantsPrivilege, leaveRoster, removeRival, type Row, type SeedResult, type SeedTable } from './seed'
 import { type First, type RunResult, runAs } from './session'
 import { ident, literal, tableSql } from './sql'
@@ -31,7 +32,7 @@ export async function attackAll(db: PGlite, catalog: Catalog, seeded: SeedResult
     onCount?.(i + 1, catalog.tables.length)
     const rows = seeded.tables.get(table.name)
     if (rows && (!only || only.has(table.name)))
-      results.push(...(await attackTable(db, table, rows, rosters, catalog.metadataFunctions, (operation) => promotionsFor(table, operation, catalog, promotions), relatedTo(table, catalog), (operation) => membershipsFor(table, operation, catalog, seeded), (operation) => joinsFor(table, operation, catalog, joins))))
+      results.push(...(await attackTable(db, table, rows, rosters, catalog.metadataFunctions, (operation) => promotionsFor(table, operation, catalog, promotions), relatedTo(table, catalog), (operation) => membershipsFor(table, operation, catalog, seeded), (operation) => joinsFor(table, operation, catalog, joins), roommatesFor(table, catalog, seeded))))
   }
   return results
 }
@@ -62,11 +63,12 @@ const contextFor = (db: PGlite, table: TableInfo, seed: SeedTable, actor: Actor,
  * 정책이 user_metadata를 믿으면 B가 자기 값을 바꾼 상태로도 시도해 metadata로 표시한다.
  * 그래도 막히면 B가 자기 행의 권한 값을 바꾼 뒤 시도해 promoted로 표시한다.
  * 그래도 막히면 B가 다른 조직에서 권한이 있는 회원인 상태로 시도해 elsewhere로 표시한다.
- * 끝까지 막히면 B가 스스로 A의 조직에 들어간 뒤 시도해 joined로 표시한다.
+ * 그래도 막히면 B가 스스로 A의 조직에 들어간 뒤 시도해 joined로 표시한다.
+ * 추가가 끝까지 막히면 B가 A와 같은 방에 있는 상태로 시도해 roommate로 표시한다.
  */
 export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable, rosters: Roster[] = [], functions: MetadataFunction[] = [],
   promotions: (operation: Operation) => Promotion[] = () => [], related: (operation: Operation) => ParentStates = () => ({ states: [], untested: [] }),
-  memberships: (operation: Operation) => Membership[] = () => [], joins: (operation: Operation) => Join[] = () => []): Promise<AttackResult[]> {
+  memberships: (operation: Operation) => Membership[] = () => [], joins: (operation: Operation) => Join[] = () => [], roommates: Roommate[] = []): Promise<AttackResult[]> {
   const results: AttackResult[] = []
   for (const actor of ACTORS) {
     // A를 명단에서 찾아야 소유자가 정해지는 테이블이면 A는 명단에 남는다.
@@ -105,6 +107,7 @@ export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable,
         }
       }
       if (closed()) main.push(...(await withJoin(joins(operation), context, (member) => leaving(away.filter(({ name }) => name !== member)), operation, run)))
+      if (operation === 'insert' && closed()) main.push(...(await withRoommate(context, roommates)))
       results.push(...main)
     }
   }
@@ -246,6 +249,17 @@ async function withJoin(joins: Join[], context: Context, leaving: (member: strin
   return []
 }
 
+/** B를 A와 같은 방에 둔 뒤 A의 이름으로 추가해 본다. 같은 방에 두지 못했으면 그 사실을 남긴다. */
+async function withRoommate(context: Context, roommates: Roommate[]): Promise<AttackResult[]> {
+  let impossible: AttackResult | undefined
+  for (const { roommate, setup, values } of roommates) {
+    const [tried] = await insert({ ...context, members: context.members + setup, author: roommate.column, seed: { ...context.seed, insertAsA: { ...context.seed.insertAsA, ...values } } })
+    if (tried!.outcome === 'allowed') return [{ ...tried!, roommate }]
+    if (tried!.code === 'SETUP') impossible ??= tried
+  }
+  return impossible ? [impossible] : []
+}
+
 /** 있는 그대로, 그리고 정책 식마다 A의 행을 그 식에 맞는 상태로 바꾼 공격 준비 */
 function statesFor(context: Context, operation: Operation, policies: Policy[]): { clause?: string; changed: Context }[] {
   const states = policies.flatMap((policy) => {
@@ -305,6 +319,8 @@ interface Context {
   setup: string
   /** 행위자가 스스로 바꾼 user_metadata */
   metadata?: Record<string, unknown>
+  /** 추가한 행에서 A인지 확인할 컬럼. 없으면 주인 컬럼 */
+  author?: string
   /** 행위자가 공격 직전에 하는 일 */
   first?: First
 }
@@ -332,12 +348,13 @@ async function select(context: Context): Promise<AttackResult[]> {
   const columns = await permittedColumns(context, 'select')
   if (columns.length === 0)
     return [result(context, 'select', { ok: false, code: '42501', message: 'SELECT 권한이 없습니다' }, 0)]
-  const run = await execute(context,
+  const read = await execute(context,
     `select ${columns.map((name) => `${ident(name)}::text as ${ident(name)}`).join(', ')} from ${context.target}`, context.members + context.setup)
-  if (!run.ok) return [result(context, 'select', run, 0)]
+  if (!read.ok) return [result(context, 'select', read, 0)]
 
   const { primaryKey, owner: ownerInfo } = context.table
   const owner = ownerInfo?.column
+  const run = { ...read, rows: read.rows.filter((row) => !owner || !context.seed.others.has(String(row[owner]))) }
   const readable = (names: string[]) => names.length > 0 && names.every((name) => columns.includes(name))
   const identity = readable(primaryKey) ? primaryKey : owner && readable([owner]) ? [owner] : columns
   const isRow = (row: Record<string, unknown>, seeded: Row) => identity.every((name) => row[name] === seeded[name])
@@ -361,7 +378,8 @@ async function insert(context: Context): Promise<AttackResult[]> {
     : `(${names.map(ident).join(', ')}) values (${names.map((name) => value(seed.insertAsA[name])).join(', ')})`
   // 트리거가 소유자를 바꿀 수 있으므로 A 명의의 행이 실제로 생겼는지 확인한다.
   const ownerA = table.owner && seed.rowA[table.owner.column]
-  const ownedByA = table.owner && ownerA ? `${ident(table.owner.column)}::text = ${literal(ownerA)} and` : ''
+  const [name, expected] = context.author ? [context.author, seed.insertAsA[context.author]] : [table.owner?.column, ownerA]
+  const ownedByA = name && expected ? `${ident(name)}::text = ${literal(expected)} and` : ''
   const run = await execute(context, `insert into ${target} ${values}`, context.members + (removeRival(table, ownerA, seed.rowA) ?? ''),
     `select count(*)::int as n from ${target} where ${ownedByA} ${CHANGED_NOW}`)
   return [result(context, 'insert', run, run.ok ? Number(run.checked?.n ?? 0) : 0)]

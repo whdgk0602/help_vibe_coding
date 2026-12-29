@@ -58,7 +58,7 @@ export function joinsFor(table: TableInfo, operation: Operation, catalog: Catalo
 }
 
 /** 정책이 보는 테이블. 정책 안에서 읽는 테이블에도 읽기 정책이 적용되므로 그것까지 따라간다. */
-function tablesBehind(table: TableInfo, operation: Operation, catalog: Catalog): Set<string> {
+export function tablesBehind(table: TableInfo, operation: Operation, catalog: Catalog): Set<string> {
   const found = new Set<string>()
   const follow = (at: TableInfo, of: Operation) => {
     for (const policy of policiesFor(at, of))
