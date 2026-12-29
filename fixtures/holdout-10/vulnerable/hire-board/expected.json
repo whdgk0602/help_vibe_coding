@@ -1,0 +1,12 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.job_posts", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.applicants", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.applicants", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.applicants", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.interview_notes", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.interview_notes", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.interview_notes", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": ".env.local", "status": "confirmed" }
+  ]
+}

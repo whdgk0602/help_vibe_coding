@@ -1,0 +1,11 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.maintenance_requests", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.request_messages", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.invites", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.invites", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": ".env", "status": "confirmed" },
+    { "ruleId": "entry/no-auth", "file": "app/api/units/[id]/route.ts", "status": "needs_review" },
+    { "ruleId": "entry/no-auth", "file": "app/api/requests/[id]/status/route.ts", "status": "needs_review" }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.profiles", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.bookings", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.bookings", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.sitters", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.reviews", "status": "needs_review" },
+    { "ruleId": "rls/insert", "table": "public.reviews", "status": "reproduced" }
+  ]
+}

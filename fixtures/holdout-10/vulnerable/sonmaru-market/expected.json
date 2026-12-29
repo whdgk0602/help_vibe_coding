@@ -1,0 +1,8 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.products", "status": "needs_review" },
+    { "ruleId": "secrets/exposed", "file": "src/lib/supabase/admin.ts", "status": "confirmed" },
+    { "ruleId": "secrets/hardcoded", "file": "scripts/import-products.mjs", "status": "needs_review" },
+    { "ruleId": "entry/no-auth", "file": "src/app/api/payments/webhook/route.ts", "status": "needs_review" }
+  ]
+}
