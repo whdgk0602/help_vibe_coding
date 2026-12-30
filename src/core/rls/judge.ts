@@ -157,8 +157,8 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
         fix: { guidance: '누가 이 데이터를 바꿀 수 있어야 하는지 정하고, 정책에 그 조건을 넣으세요.' } }
     const mate = allowed.every((a) => a.roommate) ? allowed[0]!.roommate : undefined
     if (mate)
-      return { ...base, status: 'reproduced', severity: 'medium', title: `${mate.parent ? `같은 ${short(mate.parent)}에 있는 회원이` : '상대 회원이'} ${name}에 다른 회원 이름으로 데이터를 추가했습니다.`,
-        impact: `추가 정책이 ${mate.column} 컬럼을 확인하지 않아, 상대가 하지 않은 말을 한 것처럼 꾸며 낼 수 있습니다.` }
+      return { ...base, status: 'reproduced', severity: 'medium', title: `${mate.own ? `회원이 자기 ${objectOf(short(mate.parent!))} 가리키며` : mate.parent ? `같은 ${short(mate.parent)}에 있는 회원이` : '상대 회원이'} ${name}에 다른 회원 이름으로 데이터를 추가했습니다.`,
+        impact: `추가 정책이 ${mate.column} 컬럼을 확인하지 않아, 다른 회원이 하지 않은 말을 한 것처럼 꾸며 낼 수 있습니다.` }
     if (rule === 'rls/insert')
       return { ...base, status: 'reproduced', severity: 'medium', title: `${who}이${by} ${name}에 다른 회원 명의로 데이터를 추가했습니다.`,
         impact: because + '다른 사람이 쓴 것처럼 데이터를 꾸며 낼 수 있습니다.' }

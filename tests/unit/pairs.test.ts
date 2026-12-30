@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { scan, verifyFix } from '../../src/core/rls/scan'
-import { forgeries, pairs } from '../helpers/pairs'
+import { forgeries, ownParents, pairs } from '../helpers/pairs'
 import { files } from '../helpers/scan'
 
 async function run(sql: string) {
@@ -84,5 +84,26 @@ describe('같은 방 상대의 공격', () => {
   test('상대를 같은 방에 넣지 못하면 통과로 두지 않는다', async () => {
     const alone = forgeries.f2_room_nocheck.replace('seller_id uuid not null references auth.users', 'seller_id uuid not null references auth.users, check (buyer_id = seller_id)')
     expect((await run(alone)).get('insert:public.texts')!.status).toBe('inconclusive')
+  })
+})
+
+describe('자기 것을 가리키며 남의 이름으로 추가', () => {
+  test.each(['h1_any', 'h2_completed', 'h3_buyer', 'h4_buyer_completed', 'h5_one_each'] as const)('%s: 알리고 수정안으로 막는다', async (name) => {
+    const before = await scan(files(ownParents[name]))
+    expect(before.failures).toEqual([])
+    const found = before.findings.find((f) => f.id === 'rls/insert:public.reviews')!
+    expect(found).toMatchObject({ status: R, severity: 'medium', title: '회원이 자기 orders를 가리키며 reviews에 다른 회원 이름으로 데이터를 추가했습니다.' })
+    expect(found.location).toBeDefined()
+    expect(await verifyFix(files(ownParents[name]), 'public.reviews', found.fix!.sql!, before)).toMatchObject({ fixed: true, attacksBlocked: true, ownerPreserved: true })
+  })
+
+  test.each(['k1_author', 'k2_completed', 'k3_assignee'] as const)('%s: 알리지 않는다', async (name) => {
+    const { get } = await run(ownParents[name])
+    expect(get('insert:public.reviews')!.status).toBe(P)
+  })
+
+  test('행의 상태만으로 누구에게나 열리면 확인 필요로 둔다', async () => {
+    const open = ownParents.h2_completed.replace('using (buyer_id = auth.uid())', 'using (true)')
+    expect((await run(open)).get('insert:public.reviews')!.status).toBe(N)
   })
 })

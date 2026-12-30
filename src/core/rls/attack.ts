@@ -107,7 +107,7 @@ export async function attackTable(db: PGlite, table: TableInfo, seed: SeedTable,
         }
       }
       if (closed()) main.push(...(await withJoin(joins(operation), context, (member) => leaving(away.filter(({ name }) => name !== member)), operation, run)))
-      if (operation === 'insert' && closed()) main.push(...(await withRoommate(context, roommates)))
+      if (operation === 'insert' && closed()) main.push(...(await withRoommate(context, roommates, main.some((r) => r.outcome === 'allowed') ? [] : related(operation).states)))
       results.push(...main)
     }
   }
@@ -249,13 +249,16 @@ async function withJoin(joins: Join[], context: Context, leaving: (member: strin
   return []
 }
 
-/** B를 A와 같은 방에 둔 뒤 A의 이름으로 추가해 본다. 같은 방에 두지 못했으면 그 사실을 남긴다. */
-async function withRoommate(context: Context, roommates: Roommate[]): Promise<AttackResult[]> {
+/** B를 A와 같은 방에 둔 뒤 A의 이름으로 추가해 본다. 정책이 방의 상태를 보면 그 상태로도 시도한다. 시험하지 못했으면 그 사실을 남긴다. */
+async function withRoommate(context: Context, roommates: Roommate[], states: ParentState[]): Promise<AttackResult[]> {
   let impossible: AttackResult | undefined
   for (const { roommate, setup, values } of roommates) {
-    const [tried] = await insert({ ...context, members: context.members + setup, author: roommate.column, seed: { ...context.seed, insertAsA: { ...context.seed.insertAsA, ...values } } })
-    if (tried!.outcome === 'allowed') return [{ ...tried!, roommate }]
-    if (tried!.code === 'SETUP') impossible ??= tried
+    const inside = { ...context, members: context.members + setup, author: roommate.column, seed: { ...context.seed, insertAsA: { ...context.seed.insertAsA, ...values } } }
+    for (const at of [inside, ...states.map((state) => inParentState(inside, state))]) {
+      const [tried] = await insert(at)
+      if (tried!.outcome === 'allowed') return [{ ...tried!, roommate }]
+      if (at === inside && tried!.outcome === 'error') impossible ??= tried
+    }
   }
   return impossible ? [impossible] : []
 }
@@ -380,7 +383,7 @@ async function insert(context: Context): Promise<AttackResult[]> {
   const ownerA = table.owner && seed.rowA[table.owner.column]
   const [name, expected] = context.author ? [context.author, seed.insertAsA[context.author]] : [table.owner?.column, ownerA]
   const ownedByA = name && expected ? `${ident(name)}::text = ${literal(expected)} and` : ''
-  const run = await execute(context, `insert into ${target} ${values}`, context.members + (removeRival(table, ownerA, seed.rowA) ?? ''),
+  const run = await execute(context, `insert into ${target} ${values}`, context.members + (seed.makeRoom ?? removeRival(table, ownerA, seed.rowA) ?? ''),
     `select count(*)::int as n from ${target} where ${ownedByA} ${CHANGED_NOW}`)
   return [result(context, 'insert', run, run.ok ? Number(run.checked?.n ?? 0) : 0)]
 }

@@ -42,8 +42,8 @@ export interface AttackResult {
   }
   /** 다른 조직에서만 권한이 있는 회원으로 성공함. values는 그 조직에서 가진 역할 */
   elsewhere?: { table: string; organization: string; column: string; values: Record<string, string> }
-  /** 같은 방에 있는 상대가 다른 회원의 이름으로 추가함. column은 쓴 사람, parent는 함께 있는 방. 같은 행의 상대면 parent가 없다. */
-  roommate?: { column: string; parent?: string }
+  /** 같은 방에 있는 상대가 다른 회원의 이름으로 추가함. column은 쓴 사람, parent는 함께 있는 방. 같은 행의 상대면 parent가 없다. own이면 parent는 B 자신의 행이다. */
+  roommate?: { column: string; parent?: string; own?: boolean }
   /** 회원이 스스로 같은 조직에 들어갔을 때만 성공함. raised가 아니면 들어가기만 해도 열리므로 roster도 함께 있다. */
   joined?: {
     /** 구성원 테이블 */

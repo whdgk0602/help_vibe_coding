@@ -15,6 +15,8 @@ export interface SeedTable {
   insertAsA: Row
   /** 테스트 데이터를 만들려고 더한 회원과 그 회원의 행을 가리키는 값. 결과를 셀 때 뺀다. */
   others: Set<string>
+  /** 주문마다 결제가 하나인 테이블처럼 A와 B의 행이 있으면 더 추가할 수 없을 때, 그 행을 지우는 SQL */
+  makeRoom?: string
 }
 
 export interface SeedResult {
@@ -50,8 +52,14 @@ async function seedTable(db: PGlite, table: TableInfo, result: SeedResult, fixed
   const rowB = await prepareRow(db, table, result, USER_B, fixed[USER_B])
   const { others } = result
   result.tables.set(table.name, { rowA, rowB, insertAsA: {}, others })
-  const probe = await insertRow(db, table, result, USER_A, 3, fixed[USER_A], removeRival(table, ownerValue(table, result, USER_A), rowA))
-  result.tables.set(table.name, { rowA, rowB, insertAsA: probe.input, others })
+  const rival = removeRival(table, ownerValue(table, result, USER_A), rowA)
+  let makeRoom: string | undefined
+  const probe = await insertRow(db, table, result, USER_A, 3, fixed[USER_A], rival).catch((error: SeedError) => {
+    if (error.code !== '23505') throw error
+    makeRoom = removeRows(table, [rowA, rowB])
+    return insertRow(db, table, result, USER_A, 3, fixed[USER_A], makeRoom)
+  })
+  result.tables.set(table.name, { rowA, rowB, insertAsA: probe.input, others, ...(makeRoom && { makeRoom }) })
 }
 
 /**
@@ -127,13 +135,17 @@ async function refreshRows(db: PGlite, catalog: Catalog, result: SeedResult) {
 export function removeRival(table: TableInfo, ownerValue: string | null | undefined, row: Row): string | undefined {
   const owner = table.owner?.column
   if (!owner) {
-    const keys = [table.primaryKey, ...table.uniques].filter((key) => key.length > 0 && key.every((name) => row[name] != null))
-    if (keys.length === 0) return undefined
-    return withoutTriggers(`delete from ${tableSql(table.name)} where ${keys.map((key) =>
-      `(${key.map((name) => `${ident(name)} = ${literal(row[name]!)}`).join(' and ')})`).join(' or ')};`)
+    return removeRows(table, [row])
   }
   if ( ownerValue == null || ![table.primaryKey, ...table.uniques].some((key) => key.includes(owner))) return undefined
   return withoutTriggers(`delete from ${tableSql(table.name)} where ${ident(owner)} = ${literal(ownerValue)};`)
+}
+
+/** 키가 같은 행을 지우는 SQL. 롤백할 트랜잭션 안에서만 실행한다. */
+function removeRows(table: TableInfo, rows: Row[]): string | undefined {
+  const keys = rows.flatMap((row) => [table.primaryKey, ...table.uniques].filter((key) => key.length > 0 && key.every((name) => row[name] != null))
+    .map((key) => `(${key.map((name) => `${ident(name)} = ${literal(row[name]!)}`).join(' and ')})`))
+  return keys.length === 0 ? undefined : withoutTriggers(`delete from ${tableSql(table.name)} where ${[...new Set(keys)].join(' or ')};`)
 }
 
 const withoutTriggers = (sql: string) =>

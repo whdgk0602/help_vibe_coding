@@ -76,3 +76,23 @@ export const forgeries = {
   /** 트리거가 보낸 사람을 본인으로 바꾼다. */
   g6_trigger: members('', `create function mine() returns trigger language plpgsql as $$ begin new.sender_id := auth.uid(); return new; end $$; create trigger t before insert on texts for each row when (auth.uid() is not null) execute function mine();`),
 }
+
+/** 주문에 후기를 남기는 테이블. write는 후기 추가 정책 */
+const reviews = (write: string, extra = '', author = 'author_id') => `create table orders(id bigint generated always as identity primary key, buyer_id ${U}, status text not null default 'pending' check (status in ('pending','completed')));
+  create table reviews(id bigint generated always as identity primary key, order_id bigint not null references orders, ${author} ${U}, content text${extra});
+  alter table orders enable row level security; alter table reviews enable row level security;
+  create policy o on orders for select using (buyer_id = auth.uid()); create policy r on reviews for select using (true); create policy i on reviews for insert with check (${write});`
+const ORDER = (and = '') => `exists (select 1 from orders o where o.id = order_id${and})`
+
+/** 자기 주문을 가리키며 남의 이름으로 후기를 쓰는 모양. h는 구멍, k는 막혔거나 정상인 것 */
+export const ownParents = {
+  h1_any: reviews(ORDER()),
+  h2_completed: reviews(ORDER(" and o.status = 'completed'")),
+  h3_buyer: reviews(ORDER(' and o.buyer_id = auth.uid()')),
+  h4_buyer_completed: reviews(ORDER(" and o.buyer_id = auth.uid() and o.status = 'completed'")),
+  h5_one_each: reviews(ORDER(), ', unique (order_id)'),
+  k1_author: reviews(`author_id = auth.uid() and ${ORDER()}`),
+  k2_completed: reviews(`author_id = auth.uid() and ${ORDER(" and o.status = 'completed'")}`),
+  /** 담당자를 적는 컬럼이면 남을 적는 것이 정상이다. */
+  k3_assignee: reviews(ORDER(), '', 'assignee_id'),
+}

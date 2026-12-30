@@ -20,6 +20,7 @@ const AUTHOR = /^(sender|author|writer|from_?user|created_?by|posted_?by)/i
 /**
  * 추가 정책이 방에 있는지만 확인하면, 대화 상대가 내 이름으로 글을 넣을 수 있다.
  * 같은 행의 상대, 부모 행의 상대, 부모의 참여자 명단 순서로 B를 넣는다. A는 방에 그대로 둔다.
+ * 자기 주문에 남의 이름으로 후기를 쓰는 것처럼, B의 부모 행을 가리키며 쓴 사람만 A로 적어 보기도 한다.
  */
 export function roommatesFor(table: TableInfo, catalog: Catalog, seeded: SeedResult): Roommate[] {
   const row = seeded.tables.get(table.name)
@@ -46,6 +47,8 @@ export function roommatesFor(table: TableInfo, catalog: Catalog, seeded: SeedRes
       setup: `set local session_replication_role = replica; update ${tableSql(target.name)} set ${Object.entries(set).map(([name, to]) => `${ident(name)} = ${literal(to!)}`).join(', ')} where ${where}; set local session_replication_role = origin;`,
     })
     if (behind.has(parent.name)) {
+      const own = parent.owner && seeded.tables.get(parent.name)?.rowB[column.fk!.column]
+      if (own != null && own !== at) found.push({ roommate: { column: author, parent: parent.name, own: true }, setup: '', values: { [author]: mine, [column.name]: own } })
       const inside = partiesOf(parent, catalog.tables).map((name) => columnOf(parent, name))
       const rowA = seeded.tables.get(parent.name)?.rowA
       for (const seat of inside) {
