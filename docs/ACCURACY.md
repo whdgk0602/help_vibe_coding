@@ -27,7 +27,7 @@
 - 안전한 `relay-board`에서 `proxy.ts`로 보호한 API 1개를, `yak-dot`에서 `medications` 쓰기 1건을 `확인 필요`로 잘못 알렸다.
 - RLS 우회 함수 4개(`crewdesk`, `gather-local`, `relay-board`, `yak-dot`)와 정책이 없는 서버 전용 테이블 1개(`kettle-coffee`)를 알렸다.
 
-이 결과를 보고 규칙을 고치지 않았다.
+이 결과를 보고 규칙을 고치지 않았다. 채점한 뒤 컬럼이 많은 조건에서 느려지는 문제를 고쳤고, 고친 버전으로 다시 재도 모든 항목의 결과가 같았다.
 
 ### 이미 본 예제를 다시 잰 결과
 
