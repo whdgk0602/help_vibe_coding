@@ -42,9 +42,9 @@ export async function satisfy(db: PGlite, table: TableInfo, usual: (column: Colu
   for (const group of groupsOf(checks.map(({ columns }) => columns))) {
     const members = group.flatMap((column) => pools.get(column) ?? [])
     if (members.length < group.length) continue
-    const most = Math.max(2, Math.floor(MAX_COMBINATIONS ** (1 / members.length)))
+    const sizes = share(members.map(({ values }) => values.length))
     const rows = members.length === 1 ? members[0]!.values.map((value): Row => ({ [members[0]!.column.name]: value }))
-      : await solve(db, members.map((pool) => ({ ...pool, values: pool.values.slice(0, most) })), checks.filter(({ columns }) => columns.length > 1 && group.includes(columns[0]!)).map(({ sql }) => sql))
+      : await solve(db, members.map((pool, i) => ({ ...pool, values: pool.values.slice(0, sizes[i]) })), checks.filter(({ columns }) => columns.length > 1 && group.includes(columns[0]!)).map(({ sql }) => sql))
     // 역할처럼 정해진 값 중에서 고르는 컬럼은 권한이 낮은 앞쪽 값만 쓴다.
     const varies = group.some((column) => !column.enumValues && column.type !== 'boolean' && [table.primaryKey, ...table.uniques].some((key) => key.includes(column.name)))
     const row = rows[varies ? (n - 1) % rows.length : 0]
@@ -52,6 +52,23 @@ export async function satisfy(db: PGlite, table: TableInfo, usual: (column: Colu
     for (const [name, value] of Object.entries(row ?? {})) if (!(name in defaults && defaults[name] === value)) found[name] = value
   }
   return found
+}
+
+/** 조합이 너무 많아지지 않게 컬럼마다 쓸 값의 수를 고르게 나눈다. 컬럼이 많으면 뒤쪽 컬럼은 첫 값만 쓴다. */
+export function share(available: number[]): number[] {
+  const sizes = available.map(() => 1)
+  let total = 1
+  for (let grown = true; grown;) {
+    grown = false
+    for (const [i, size] of sizes.entries()) {
+      const next = (total / size) * (size + 1)
+      if (size >= available[i]! || next > MAX_COMBINATIONS) continue
+      sizes[i] = size + 1
+      total = next
+      grown = true
+    }
+  }
+  return sizes
 }
 
 /** 앞쪽 값일수록 먼저 오게, 식을 모두 만족하는 조합을 찾는다. */

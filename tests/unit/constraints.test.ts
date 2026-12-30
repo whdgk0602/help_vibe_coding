@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest'
 import { scan } from '../../src/core/rls/scan'
 import { constraints } from '../helpers/constraints'
 import { files } from '../helpers/scan'
-import { fromPattern } from '../../src/core/rls/satisfy'
+import { fromPattern, share } from '../../src/core/rls/satisfy'
 
 const statusesOf = async (sql: string) => {
   const { findings, failures } = await scan(files(sql))
@@ -53,4 +53,14 @@ describe('정규식에 맞는 글자', () => {
 test.each(['f6_other_seller', 'f7_seller_by_item'] as const)('%s: 제3의 회원의 상품을 써서, 참여자만 보는 방은 알리지 않는다', async (name) => {
   const get = await statusesOf(constraints[name].replace('for select using (true)', 'for select using (auth.uid() in (seller_id, buyer_id))'))
   expect(get('read').status).toBe('passed')
+})
+
+test('컬럼이 많은 조건에서도 조합 수가 제한을 넘지 않는다', () => {
+  for (const count of [1, 2, 3, 6, 12, 13, 25, 60]) {
+    const sizes = share(Array.from({ length: count }, () => 40))
+    expect(sizes.reduce((all, size) => all * size, 1)).toBeLessThanOrEqual(5000)
+    expect(Math.min(...sizes)).toBeGreaterThanOrEqual(1)
+  }
+  expect(share([1, 40, 3])).toEqual([1, 40, 3])
+  expect(share([200, 200])).toEqual([70, 71].toReversed())
 })
