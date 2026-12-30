@@ -2,6 +2,7 @@ import type { PGlite } from '@electric-sql/pglite'
 import type { Count } from './migrate'
 import type { Catalog, Check, Column, TableInfo } from './catalog'
 import { sensitiveLabel } from './catalog'
+import { satisfy } from './satisfy'
 import { ident, literal, tableSql } from './sql'
 import { USER_A, USER_B } from './types'
 
@@ -40,24 +41,26 @@ export async function seed(db: PGlite, catalog: Catalog, onCount?: Count): Promi
       await seedTable(db, table, result)
     } catch (error) {
       result.tables.delete(table.name)
-      if (!(await seedWithOthers(db, table, result, catalog))) result.failed.set(table.name, (error as Error).message)
+      if (!(await seedWithOthers(db, table, result, catalog)) && !(await seedSolved(db, table, result, catalog))) result.failed.set(table.name, (error as Error).message)
     }
   }
   await refreshRows(db, catalog, result)
   return result
 }
 
-async function seedTable(db: PGlite, table: TableInfo, result: SeedResult, fixed: Record<string, Row> = {}) {
-  const rowA = await prepareRow(db, table, result, USER_A, fixed[USER_A])
-  const rowB = await prepareRow(db, table, result, USER_B, fixed[USER_B])
+async function seedTable(db: PGlite, table: TableInfo, result: SeedResult, fixed: Record<string, Row> = {}, solve = false) {
+  const fixedFor = async (user: string, n: number) => (solve ? solvedInput(db, table, result, user, n, fixed[user]) : fixed[user])
+  const rowA = await prepareRow(db, table, result, USER_A, await fixedFor(USER_A, 1))
+  const rowB = await prepareRow(db, table, result, USER_B, await fixedFor(USER_B, 2))
   const { others } = result
   result.tables.set(table.name, { rowA, rowB, insertAsA: {}, others })
   const rival = removeRival(table, ownerValue(table, result, USER_A), rowA)
   let makeRoom: string | undefined
-  const probe = await insertRow(db, table, result, USER_A, 3, fixed[USER_A], rival).catch((error: SeedError) => {
+  const third = await fixedFor(USER_A, 3)
+  const probe = await insertRow(db, table, result, USER_A, 3, third, rival).catch((error: SeedError) => {
     if (error.code !== '23505') throw error
     makeRoom = removeRows(table, [rowA, rowB])
-    return insertRow(db, table, result, USER_A, 3, fixed[USER_A], makeRoom)
+    return insertRow(db, table, result, USER_A, 3, third, makeRoom)
   })
   result.tables.set(table.name, { rowA, rowB, insertAsA: probe.input, others, ...(makeRoom && { makeRoom }) })
 }
@@ -66,8 +69,8 @@ async function seedTable(db: PGlite, table: TableInfo, result: SeedResult, fixed
  * 보낸 사람과 받는 사람처럼 서로 달라야 하는 회원이 있으면 주인만 A와 B로 두고 나머지는 다른 회원으로 채운다.
  * 작은 쪽을 먼저 적게 하는 테이블도 있어, id가 A와 B보다 큰 회원과 작은 회원을 차례로 쓴다.
  */
-async function seedWithOthers(db: PGlite, table: TableInfo, result: SeedResult, catalog: Catalog): Promise<boolean> {
-  const columns = secondParties(table, catalog)
+async function seedWithOthers(db: PGlite, table: TableInfo, result: SeedResult, catalog: Catalog, solve = false): Promise<boolean> {
+  const columns = secondParties(solve ? throughLinks(table) : table, catalog)
   if (columns.length === 0) return false
   for (const variant of ['9001', '7001']) {
     try {
@@ -75,15 +78,67 @@ async function seedWithOthers(db: PGlite, table: TableInfo, result: SeedResult, 
       for (const [i, column] of columns.entries())
         for (const [j, user] of [USER_A, USER_B].entries()) {
           const n = 20 + i * 2 + j
-          fixed[user]![column.name] = await otherValue(db, column, `00000000-0000-4000-${variant}-${String(n).padStart(12, '0')}`, n, result, catalog)
+          const other = `00000000-0000-4000-${variant}-${String(n).padStart(12, '0')}`
+          fixed[user]![column.name] = await otherValue(db, column, other, n, result, catalog)
+          if (solve) Object.assign(fixed[user]!, await othersLink(db, table, column, fixed[user]![column.name]!, other, n, result, catalog))
         }
-      await seedTable(db, table, result, fixed)
+      await seedTable(db, table, result, fixed, solve)
       return true
     } catch {
       result.tables.delete(table.name)
     }
   }
   return false
+}
+
+/** 평소 값으로 만들지 못한 테이블에만 쓴다. CHECK에 맞는 값을 DB에 물어 고르고, 묶은 외래 키는 한 행에서 함께 가져온다. */
+async function seedSolved(db: PGlite, table: TableInfo, result: SeedResult, catalog: Catalog): Promise<boolean> {
+  try {
+    await seedTable(db, table, result, {}, true)
+    return true
+  } catch {
+    result.tables.delete(table.name)
+    return seedWithOthers(db, table, result, catalog, true)
+  }
+}
+
+/** 묶은 외래 키로만 다른 테이블을 가리키는 컬럼도 외래 키로 본다. */
+const throughLinks = (table: TableInfo): TableInfo => ({
+  ...table,
+  columns: table.columns.map((column) => {
+    const link = column.fk ? undefined : table.links?.find(({ columns }) => columns.includes(column.name))
+    return link ? { ...column, fk: { table: link.target, column: link.targets[link.columns.indexOf(column.name)]! } } : column
+  }),
+})
+
+/** 상품과 판매자를 함께 가리키는 외래 키에서 판매자가 다른 회원이면, 그 회원의 상품을 만들어 함께 적는다. */
+async function othersLink(db: PGlite, table: TableInfo, column: Column, value: string | null, other: string, n: number, result: SeedResult, catalog: Catalog): Promise<Row> {
+  for (const { target, columns, targets } of table.links ?? []) {
+    const parent = catalog.tables.find((t) => t.name === target)
+    if (!parent || !columns.includes(column.name) || columns.includes(table.owner?.column ?? '')) continue
+    const row = await prepareRow(db, parent, result, other, undefined, n)
+    if (row[targets[columns.indexOf(column.name)]!] === value) return Object.fromEntries(columns.map((name, i) => [name, row[targets[i]!]!]))
+  }
+  return {}
+}
+
+async function solvedInput(db: PGlite, table: TableInfo, result: SeedResult, user: string, n: number, fixed: Row | undefined): Promise<Row> {
+  const chosen: Row = { ...fixed }
+  const owner = ownerValue(table, result, user)
+  const mine: Row = table.owner && owner != null ? { [table.owner.column]: owner } : {}
+  for (const { target, columns, targets } of table.links ?? []) {
+    const parent = result.tables.get(target)?.[user === USER_A ? 'rowA' : 'rowB']
+    const values = parent && Object.fromEntries(columns.map((name, i) => [name, parent[targets[i]!]!]))
+    // 이미 정한 회원이나 부모와 어긋나면 쓰지 않는다.
+    if (values && Object.entries(values).every(([name, value]) => value != null && (({ ...mine, ...chosen })[name] ?? value) === value)) Object.assign(chosen, values)
+  }
+  const known: Row = { ...mine, ...chosen }
+  for (const column of table.columns) {
+    const value = column.fk && !(column.name in known) ? valueFor(column, result, user) : undefined
+    if (value != null) known[column.name] = value
+  }
+  const usual = (column: Column) => [...allowedValues(table.checks, column.name), ...valuesFor(column, n)]
+  return { ...chosen, ...(await satisfy(db, table, usual, known, n)) }
 }
 
 /** 주인이나 앞선 컬럼과 같은 테이블을 가리켜, 그대로 두면 같은 값이 들어가는 외래 키 */
@@ -203,6 +258,10 @@ function sortByDependency(tables: TableInfo[]): TableInfo[] {
         const parent = column.fk && column.notNull === required ? byName.get(column.fk.table) : undefined
         if (parent && (required || !dependsOn(parent, table, byName))) visit(parent, path)
       }
+    for (const { target } of table.links ?? []) {
+      const parent = byName.get(target)
+      if (parent && !dependsOn(parent, table, byName)) visit(parent, path)
+    }
     path.delete(table)
     sorted.add(table)
   }
@@ -387,6 +446,9 @@ function valuesFor(column: Column, n: number): string[] {
     return /expir|until|(^|_)end|due|valid_to/i.test(column.name) ? dates.reverse() : dates
   }
   if (type.startsWith('time')) return ['09:00:00']
+  if (/^(ts|tstz|date)range/.test(type)) return [`[2026-01-${day},2026-02-${day})`]
+  if (/^(int4|int8|num)range/.test(type)) return [`[${n},${n + 10})`]
+  if (type === 'point') return [`(${n},${n})`]
   if (type.startsWith('interval')) return ['1 day']
   if (type === 'json' || type === 'jsonb') return ['{}', '[]']
   if (type === 'uuid') return [`00000000-0000-4000-9000-${String(n).padStart(12, '0')}`]

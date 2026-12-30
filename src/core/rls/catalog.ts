@@ -36,6 +36,13 @@ export interface Owner {
   others?: string[]
 }
 
+/** columns가 target의 한 행에 있는 targets를 함께 가리킨다. */
+export interface Link {
+  target: string
+  columns: string[]
+  targets: string[]
+}
+
 export interface TableInfo {
   /** 'public.x' */
   name: string
@@ -43,6 +50,8 @@ export interface TableInfo {
   columns: Column[]
   primaryKey: string[]
   uniques: string[][]
+  /** 여러 컬럼을 묶은 외래 키. 테스트 데이터를 만들 때만 쓴다. */
+  links?: Link[]
   checks: Check[]
   policies: Policy[]
   owner: Owner | null
@@ -100,6 +109,14 @@ from pg_class c
 where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and ${NOT_EXTENSION('c.oid')}
 order by c.relname`
 
+const LINKS = `
+select 'public.' || c.relname as name, n.nspname || '.' || f.relname as target,
+  (select json_agg(a.attname order by o) from unnest(k.conkey) with ordinality x(num, o) join pg_attribute a on a.attrelid = k.conrelid and a.attnum = x.num) as columns,
+  (select json_agg(a.attname order by o) from unnest(k.confkey) with ordinality x(num, o) join pg_attribute a on a.attrelid = k.confrelid and a.attnum = x.num) as targets
+from pg_constraint k join pg_class c on c.oid = k.conrelid join pg_class f on f.oid = k.confrelid join pg_namespace n on n.oid = f.relnamespace
+where k.contype = 'f' and cardinality(k.conkey) > 1 and c.relnamespace = 'public'::regnamespace
+order by k.conname`
+
 const VIEWS = `
 select 'public.' || c.relname as name from pg_class c
 where c.relnamespace = 'public'::regnamespace and c.relkind in ('v', 'm') and ${NOT_EXTENSION('c.oid')}
@@ -142,6 +159,10 @@ export async function readCatalog(db: PGlite): Promise<Catalog> {
     policies: row.policies ?? [],
     owner: null,
   }))
+  for (const { name, ...link } of (await db.query<Link & { name: string }>(LINKS)).rows) {
+    const table = tables.find((t) => t.name === name)
+    if (table) table.links = [...(table.links ?? []), link]
+  }
   for (const table of tables) table.owner = inferOwner(table, tables)
   for (const table of tables) table.owner ??= ownerViaParent(table, tables)
   const names = async (sql: string) => (await db.query<{ name: string }>(sql)).rows.map((row) => row.name)
