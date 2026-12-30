@@ -48,6 +48,9 @@ export const views: Record<string, [string, Expected]> = {
   own_or_unknown: [`${T}create view v as select id, phone from clients where user_id = auth.uid() or length(name) > 500;${READ_ONLY}`, REVIEW],
   admin_only: [`${T}create view v as select * from clients where (auth.jwt() -> 'app_metadata' ->> 'role') = 'admin';${READ_ONLY}`, REVIEW],
 
+  /** 본인 행만 보이지만, 부르는 함수가 남의 값을 돌려준다. 함수 안은 비교하지 못한다. */
+  own_with_function: [`${T}${PRIVATE}grant usage on schema private to anon, authenticated; create function private.f(i uuid) returns text language sql security definer as $$ select string_agg(phone, ',') from public.clients $$; create view v as select id, private.f(id) as x from clients where user_id = auth.uid();${READ_ONLY}`, REVIEW],
+
   own: [`${T}create view v as select id, name, phone from clients where user_id = auth.uid();`, PASS],
   own_check: [`${T}create view v as select * from clients where user_id = auth.uid() with check option;`, PASS],
   own_join: [`${T}${ORDERS}create view v as select c.name, c.phone, o.total from clients c join orders o on o.client_id = c.id where o.user_id = auth.uid();`, PASS],

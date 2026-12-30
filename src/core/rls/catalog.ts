@@ -63,6 +63,8 @@ export interface ViewInfo {
   columns: string[]
   /** pg_relation_is_updatable의 값 */
   updatable: number
+  /** 앱이 만든 함수를 부름 */
+  calls: boolean
   /** 이 뷰와, 이 뷰가 읽는 모든 테이블(r)과 뷰(v, 구체화된 뷰는 m) */
   uses: { name: string; kind: string; invoker: boolean; definition: string | null }[]
 }
@@ -147,6 +149,8 @@ with recursive used(view, rel) as (
 )
 select 'public.' || v.relname as name, pg_relation_is_updatable(v.oid, true) as updatable,
   (select json_agg(a.attname order by a.attnum) from pg_attribute a where a.attrelid = v.oid and a.attnum > 0 and not a.attisdropped) as columns,
+  exists(select 1 from used f join pg_rewrite r on r.ev_class = f.rel join pg_depend d on d.classid = 'pg_rewrite'::regclass and d.objid = r.oid and d.refclassid = 'pg_proc'::regclass
+    join pg_proc p on p.oid = d.refobjid where f.view = v.oid and p.pronamespace::regnamespace::text not in ('pg_catalog', 'auth', 'extensions')) as calls,
   json_agg(json_build_object('name', n.nspname || '.' || c.relname, 'kind', case c.relkind when 'p' then 'r' else c.relkind::text end, 'invoker', ${INVOKER},
     'definition', case when c.relkind in ('v', 'm') then pg_get_viewdef(c.oid) end) order by c.oid) as uses
 from used u join pg_class v on v.oid = u.view join pg_class c on c.oid = u.rel join pg_namespace n on n.oid = c.relnamespace

@@ -12,6 +12,7 @@ test('뷰로 새는 남의 이메일을 찾고 수정안을 재검증한다', as
   await expect(page.getByTestId('counts')).toHaveText(/재현됨\s*1\s*.*판정 불가\s*0/)
   await page.getByRole('link', { name: /비회원이 client_totals 뷰로 다른 회원의 이메일을 읽었습니다/ }).click()
   await expect(page.getByText('create view public.client_totals').first()).toBeVisible()
+  await expect(page.getByText('시도 안 함')).toHaveCount(0)
   await page.getByRole('button', { name: '수정 적용 후 다시 공격하기' }).click()
   await expect(page.getByRole('status')).toContainText('타인의 접근을 막았고', { timeout: 40_000 })
 })

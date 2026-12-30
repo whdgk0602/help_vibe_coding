@@ -58,50 +58,50 @@
 
 **파일:** `src/core/rls/catalog.ts`, 새 파일 `src/core/rls/view.ts`, `src/core/rls/session.ts`, 새 파일 `tests/helpers/views.ts`, `tests/unit/view.test.ts`
 
-- [ ] 28가지를 `views.ts`로 옮기고 위 기준으로 기대 결과를 적는다. 실패하는지 본다.
-- [ ] `Catalog.views: { name; definition; columns; materialized; invoker }[]`를 읽는다. `unsafeViews`는 기존 테스트가 쓰므로 그대로 둔다.
-- [ ] `session.ts`에 `compareAs(db, actor, sql, otherSql, setup)`를 만든다. 한 트랜잭션에서 둘을 읽고 항상 롤백한다. 두 번째 질의가 거절되면 볼 수 있는 행이 없는 것으로 본다.
-- [ ] 데이터를 만든 뒤 구체화된 뷰(materialized view)를 새로 고친다.
-- [ ] `attackViews(db, catalog, seeded): Promise<ViewAttack[]>`를 만든다. `ViewAttack`은 뷰 이름, 행위자, 한 일, 새는 행의 수, 나온 민감 항목의 이름, 상태 조건을 담는다. 값 자체는 결과에 남기지 않는다.
-- [ ] 차이가 난 행이 `clock_timestamp()`처럼 읽을 때마다 바뀌는 값 때문인지 보려고, 직접 실행한 질의를 한 번 더 읽는다. 둘이 서로 다르면 비교하지 않고 `needs_review`로 둔다.
-- [ ] 단위 테스트 전체를 통과시키고 커밋한다.
+- [x] 28가지를 `views.ts`로 옮기고 위 기준으로 기대 결과를 적는다. 실패하는지 본다.
+- [x] `Catalog.views: { name; definition; columns; materialized; invoker }[]`를 읽는다. `unsafeViews`는 기존 테스트가 쓰므로 그대로 둔다.
+- [x] `session.ts`에 `compareAs(db, actor, sql, otherSql, setup)`를 만든다. 한 트랜잭션에서 둘을 읽고 항상 롤백한다. 두 번째 질의가 거절되면 볼 수 있는 행이 없는 것으로 본다.
+- [x] 데이터를 만든 뒤 구체화된 뷰(materialized view)를 새로 고친다.
+- [x] `attackViews(db, catalog, seeded): Promise<ViewAttack[]>`를 만든다. `ViewAttack`은 뷰 이름, 행위자, 한 일, 새는 행의 수, 나온 민감 항목의 이름, 상태 조건을 담는다. (구현하면서 바꿈: 화면과 보고서를 그대로 쓰려고 테이블과 같은 `AttackResult`를 쓴다. 테이블처럼 가짜 회원의 행도 5개까지 담는다.)
+- [x] 차이가 난 행이 `clock_timestamp()`처럼 읽을 때마다 바뀌는 값 때문인지 보려고, 직접 실행한 질의를 한 번 더 읽는다. 둘이 서로 다르면 비교하지 않고 `needs_review`로 둔다.
+- [x] 단위 테스트 전체를 통과시키고 커밋한다.
 
 ## 작업 2: 뷰로 고치기, 지우기, 남의 이름으로 추가하기
 
 **파일:** `src/core/rls/view.ts`, `tests/unit/view.test.ts`
 
-- [ ] 뷰에 테이블의 기본 키나 주인 컬럼이 그대로 있으면 A의 행을 골라 고치고 지운다. 원본 테이블의 A 행이 실제로 바뀌었는지 관리자 권한으로 확인한다.
-- [ ] 뷰에 주인 컬럼이 있으면 `insertAsA`의 값으로 추가해 본다. A의 이름으로 행이 생겼는지 확인한다.
-- [ ] 원본 테이블에서도 되는 일이면 뷰의 문제로 세지 않는다.
-- [ ] `write_own_read`(본인 것만 보이지만 추가가 열린 뷰)는 `reproduced`, `own_check`는 `passed`인지 테스트한다.
-- [ ] 단위 테스트 전체를 통과시키고 커밋한다.
+- [x] 뷰에 테이블의 기본 키나 주인 컬럼이 그대로 있으면 A의 행을 골라 고치고 지운다. 원본 테이블의 A 행이 실제로 바뀌었는지 관리자 권한으로 확인한다.
+- [x] 뷰에 주인 컬럼이 있으면 `insertAsA`의 값으로 추가해 본다. A의 이름으로 행이 생겼는지 확인한다.
+- [x] 원본 테이블에서도 되는 일이면 뷰의 문제로 세지 않는다.
+- [x] `write_own_read`(본인 것만 보이지만 추가가 열린 뷰)는 `reproduced`, `own_check`는 `passed`인지 테스트한다.
+- [x] 단위 테스트 전체를 통과시키고 커밋한다.
 
 ## 작업 3: 상태와 감싼 뷰
 
 **파일:** `src/core/rls/view.ts`, `tests/unit/view.test.ts`
 
-- [ ] A에게도 행이 안 보이면, A의 행에서 뷰의 정의에 나오는 컬럼을 `allowedValues`, enum, boolean의 값으로 하나씩 바꿔 다시 읽는다. 뷰마다 24번까지만 한다.
-- [ ] `security_invoker` 뷰가 읽는 다른 스키마의 뷰를 따라가, 그 뷰가 `security_invoker`가 아니면 바깥 뷰에서 안쪽 뷰를 공격한 것으로 판정한다. 안쪽 정의를 직접 실행한 결과와 비교한다. `leak_invoker_over_definer`가 `reproduced`가 되어야 한다.
-- [ ] 단위 테스트 전체를 통과시키고 커밋한다.
+- [x] A에게도 행이 안 보이면, A의 행에서 뷰의 정의에 나오는 컬럼을 `allowedValues`, enum, boolean의 값으로 하나씩 바꿔 다시 읽는다. 뷰마다 24번까지만 한다.
+- [x] `security_invoker` 뷰가 읽는 다른 스키마의 뷰를 따라가, 그 뷰가 `security_invoker`가 아니면 바깥 뷰에서 안쪽 뷰를 공격한 것으로 판정한다. 안쪽 정의를 직접 실행한 결과와 비교한다. (구현하면서 바꿈: 관련된 뷰에 모두 `security_invoker`를 켠 뒤 다시 읽어 비교하면 따로 따라가지 않아도 된다.) `leak_invoker_over_definer`가 `reproduced`가 되어야 한다.
+- [x] 단위 테스트 전체를 통과시키고 커밋한다.
 
 ## 작업 4: 판정, 수정 SQL, 화면
 
 **파일:** `src/core/rls/judge.ts`, `src/core/rls/fix.ts`, `src/core/rls/scan.ts`, `src/core/rls/types.ts`, `src/flow/groups.ts`, `tests/unit/view.test.ts`
 
-- [ ] 문구: "다른 회원이 client_balances 뷰로 회원의 이메일을 읽었습니다." / "다른 회원이 v 뷰로 남의 clients 데이터를 지웠습니다." 원인으로 뷰를 만든 SQL의 위치를 보여준다.
-- [ ] 수정 SQL은 `alter view … set (security_invoker = on);`이다. 연습용 DB에 먼저 적용해 B의 접근이 막히고 A의 행이 남을 때만 준다. 아니면 안내만 한다. 구체화된 뷰는 `revoke`와 함수로 바꾸는 방법을 안내한다.
-- [ ] `verifyFix`가 뷰 이름도 받게 해서 기존 "수정 적용 후 다시 공격하기" 버튼이 뷰에서도 되게 한다. 버튼과 화면 구조는 그대로 쓴다.
-- [ ] 마이그레이션이 실패한 뷰는 지금처럼 `판정 불가`로 남는지 본다.
-- [ ] 단위 테스트 전체를 통과시키고 커밋한다.
+- [x] 문구: "다른 회원이 client_balances 뷰로 회원의 이메일을 읽었습니다." / "다른 회원이 v 뷰로 남의 clients 데이터를 지웠습니다." 원인으로 뷰를 만든 SQL의 위치를 보여준다.
+- [x] 수정 SQL은 `alter view … set (security_invoker = on);`이다. 연습용 DB에 먼저 적용해 B의 접근이 막히고 A의 행이 남을 때만 준다. 아니면 안내만 한다. 구체화된 뷰는 `revoke`와 함수로 바꾸는 방법을 안내한다.
+- [x] `verifyFix`가 뷰 이름도 받게 해서 기존 "수정 적용 후 다시 공격하기" 버튼이 뷰에서도 되게 한다. 버튼과 화면 구조는 그대로 쓴다.
+- [x] 마이그레이션이 실패한 뷰는 지금처럼 `판정 불가`로 남는지 본다.
+- [x] 단위 테스트 전체를 통과시키고 커밋한다.
 
 ## 작업 5: 전체 확인
 
-- [ ] 예제 `fixtures/vulnerable/leaky-view`와 `fixtures/safe/leaky-view-ok`를 더하고 브라우저 테스트에 넣는다.
-- [ ] 이미 본 예제 110개를 다시 잰다. `rls/view` 말고 달라지는 것이 없어야 한다. `확인 필요`가 `통과`로 바뀐 뷰는 모두 정답과 맞는지 본다.
-- [ ] 공개 프로젝트 10개를 배포된 버전과 비교한다. 이름과 발견 내용은 문서에 적지 않는다. 잘못된 알림이 나오면 멈추고 묻는다.
-- [ ] 단위 테스트, 브라우저 테스트, 타입 검사, 빌드를 모두 통과시킨다.
-- [ ] `DECISIONS.md`, `README.md`, `docs/PROGRESS.md`를 고친다. 뷰는 드물어서 예제 10개로는 효과가 드러나지 않을 수 있으므로, 새 평가는 점검을 더 모은 뒤에 한다.
-- [ ] 멈추고 보고한다. `main`에 합치고 푸시하는 것은 승인을 받는다.
+- [x] 예제 `fixtures/vulnerable/leaky-view`와 `fixtures/safe/leaky-view-ok`를 더하고 브라우저 테스트에 넣는다.
+- [x] 이미 본 예제 110개를 다시 잰다. `rls/view` 말고 달라지는 것이 없어야 한다. `확인 필요`가 `통과`로 바뀐 뷰는 모두 정답과 맞는지 본다.
+- [x] 공개 프로젝트 10개를 배포된 버전과 비교한다. 이름과 발견 내용은 문서에 적지 않는다. 잘못된 알림이 나오면 멈추고 묻는다.
+- [x] 단위 테스트, 브라우저 테스트, 타입 검사, 빌드를 모두 통과시킨다.
+- [x] `DECISIONS.md`, `README.md`, `docs/PROGRESS.md`를 고친다. 뷰는 드물어서 예제 10개로는 효과가 드러나지 않을 수 있으므로, 새 평가는 점검을 더 모은 뒤에 한다.
+- [x] 멈추고 보고한다. `main`에 합치고 푸시하는 것은 승인을 받는다.
 
 ## 하지 않는 것
 

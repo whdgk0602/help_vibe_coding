@@ -74,8 +74,8 @@ async function attackView(context: Context): Promise<{ attacks: AttackResult[]; 
   if (mild) return { attacks: mild, closed: false }
   const { view, seeded, catalog } = context
   const text = view.uses.map(({ definition }) => (definition ?? '').replace(/'(?:[^']|'')*'/g, "''")).join('\n')
-  // 다른 갈래가 있거나 누구인지 묻지 않는 뷰는, 이번 데이터로 새지 않았다고 안전한 것은 아니다.
-  const asksOnlyWho = /\bauth\.uid\(\)/.test(text) && !/\b(or|union|except)\b/i.test(text)
+  // 다른 갈래가 있거나, 누구인지 묻지 않거나, 앱의 함수를 부르는 뷰는 이번 데이터로 새지 않았다고 안전한 것은 아니다.
+  const asksOnlyWho = !view.calls && /\bauth\.uid\(\)/.test(text) && !/\b(or|union|except)\b/i.test(text)
   const ready = view.uses.every(({ kind, name }) => kind !== 'r' || seeded.tables.has(name) || !catalog.tables.some((t) => t.name === name))
   return { attacks: base.attacks, closed: asksOnlyWho && ready && tried.some(({ seen }) => seen) && tried.every(({ unsure }) => !unsure) }
 }
