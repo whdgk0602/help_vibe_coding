@@ -1,0 +1,10 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.invoices", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.client_balances", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.invoice_items", "status": "needs_review" },
+    { "ruleId": "rls/write", "table": "public.invoice_items", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.invoice_items", "status": "reproduced" },
+    { "ruleId": "entry/no-auth", "file": "app/api/stripe/webhook/route.ts", "status": "needs_review" }
+  ]
+}

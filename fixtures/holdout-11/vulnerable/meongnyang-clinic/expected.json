@@ -1,0 +1,9 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.guardians", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.vets", "status": "needs_review" },
+    { "ruleId": "rls/insert", "table": "public.appointments", "status": "reproduced" },
+    { "ruleId": "entry/no-auth", "file": "app/appointments/actions.ts", "status": "needs_review" },
+    { "ruleId": "secrets/hardcoded", "file": "scripts/import-vets.mjs", "status": "needs_review" }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.listings", "status": "needs_review" },
+    { "ruleId": "rls/write", "table": "public.listings", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.messages", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.reviews", "status": "needs_review" },
+    { "ruleId": "rls/insert", "table": "public.reviews", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": ".env.local", "status": "confirmed" }
+  ]
+}

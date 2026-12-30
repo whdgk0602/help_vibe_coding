@@ -1,0 +1,11 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.diaries", "status": "needs_review" },
+    { "ruleId": "rls/write", "table": "public.diaries", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.diaries", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.cheers", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.checkups", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": "next.config.mjs", "status": "confirmed" },
+    { "ruleId": "entry/no-auth", "file": "app/api/export/route.ts", "status": "needs_review" }
+  ]
+}

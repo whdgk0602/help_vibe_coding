@@ -1,0 +1,9 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.workspaces", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.contacts", "status": "reproduced" },
+    { "ruleId": "rls/read", "table": "public.invites", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": "lib/supabase/admin.ts", "status": "confirmed" },
+    { "ruleId": "entry/no-auth", "file": "app/api/members/remove/route.ts", "status": "needs_review" }
+  ]
+}
