@@ -186,3 +186,28 @@ describe('팀마다 나뉜 앱', () => {
     expect(get(result, 'rls/read:public.visits').impact).toContain('staff_users 행의 role 값')
   })
 })
+
+describe('조직을 만들어 이미 가진 권한', () => {
+  /** 조직을 만들면 소유자가 된다. update는 구성원의 역할을 바꾸는 정책 */
+  const org = (update: string, role = "role text not null default 'staff' check (role in ('owner','manager','staff'))") => `create table orgs(id uuid primary key default gen_random_uuid(), created_by uuid not null references auth.users);
+    create table org_members(org_id uuid not null references orgs, user_id uuid not null references auth.users, ${role}, primary key(org_id, user_id));
+    create table wages(id uuid primary key default gen_random_uuid(), org_id uuid not null references orgs, user_id uuid not null references auth.users, phone text);
+    create schema private; create function private.has_role(o uuid, variadic r text[]) returns boolean language sql stable security definer set search_path = '' as $$ select exists (select 1 from public.org_members m where m.org_id = o and m.user_id = auth.uid() and m.role = any (r)) $$;
+    grant usage on schema private to authenticated;
+    create function private.add_owner() returns trigger language plpgsql security definer set search_path = '' as $$ begin insert into public.org_members values (new.id, new.created_by, 'owner'); return new; end $$;
+    create trigger t after insert on orgs for each row execute function private.add_owner();
+    alter table orgs enable row level security; alter table org_members enable row level security; alter table wages enable row level security;
+    create policy s on org_members for select using (user_id = auth.uid()); create policy u on org_members for update using (${update});
+    create policy w on wages for select using (user_id = auth.uid() or private.has_role(org_id, 'owner', 'manager'));`
+
+  test('소유자만 역할을 바꿀 수 있으면 알리지 않는다', async () => {
+    const { findings, failures } = await scan(files(org("private.has_role(org_id, 'owner')")))
+    expect(failures).toEqual([])
+    expect(findings.filter((f) => f.status !== 'passed' && f.ruleId !== 'rls/no-policy')).toEqual([])
+  })
+
+  test('자기 역할을 정말 바꿀 수 있으면 계속 알린다', async () => {
+    const { findings } = await scan(files(org('user_id = auth.uid()')))
+    expect(findings.find((f) => f.id === 'rls/read:public.wages')).toMatchObject({ status: 'needs_review', impact: expect.stringMatching(/자기 org_members 행의 .*role 값을 스스로/) })
+  })
+})

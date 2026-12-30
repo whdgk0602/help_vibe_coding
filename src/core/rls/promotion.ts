@@ -1,7 +1,7 @@
 import type { PGlite } from '@electric-sql/pglite'
 import type { Catalog, TableInfo } from './catalog'
 import { conditionsOf, privilegeSources, type Settled } from './privilege'
-import { ownerRowGone, type Row, type SeedResult } from './seed'
+import { ownerRowGone, type Row, type SeedResult, unprivileged } from './seed'
 import { type First, runAs } from './session'
 import { ident, literal, tableSql } from './sql'
 import type { AttackResult, Operation } from './types'
@@ -40,9 +40,11 @@ export async function findPromotions(db: PGlite, catalog: Catalog, seeded: SeedR
     const { rowA, rowB: row } = seeded.tables.get(table.name) ?? {}
     if (same.length === 0 || !rowA || !row || row[table.owner!.column] == null) continue
     const candidates = [...new Map(same.flatMap((s) => s.candidates).map((c) => [JSON.stringify(Object.entries(c).toSorted()), c])).values()]
-    const own = { db, table, row, other: rowA, automatic: seeded.automatic.has(table.name) }
     // 이미 통과하는 조건이 보는 컬럼도 권한을 정하므로, 고칠 때는 함께 막는다.
     const privileged = new Set(all.filter((source) => source.table === table.name).flatMap((s) => s.candidates.flatMap((c) => Object.keys(c))))
+    // 조직을 만들어 소유자가 된 것처럼 이미 가진 권한으로 한 일은 권한을 올린 것이 아니다.
+    const lowered = Object.fromEntries([...privileged].flatMap((name) => { const lowest = unprivileged(table, name, row[name]); return lowest === undefined ? [] : [[name, lowest]] }))
+    const own = { db, table, row: { ...row, ...lowered }, lowered, other: rowA, automatic: seeded.automatic.has(table.name) }
     const open: Partial<Record<Way, Row[]>> = {}
     for (const way of ways(own)) {
       const done = await changes(own, way, candidates)
@@ -95,8 +97,9 @@ async function settledFor(db: PGlite, tables: TableInfo[]): Promise<Settled> {
 interface Own {
   db: PGlite
   table: TableInfo
-  /** B의 행 */
+  /** B의 행. 권한 값은 lowered로 낮춘 뒤의 것이다. */
   row: Row
+  lowered: Row
   /** A의 행 */
   other: Row
   /** 가입하면 행이 저절로 생긴다. 따로 추가할 수 없다. */
@@ -134,6 +137,13 @@ async function changes(own: Own, way: Way, candidates: Row[]): Promise<Row[]> {
   return done
 }
 
+/** B가 이미 가진 권한 값을 낮추는 SQL. 롤백할 트랜잭션 안에서만 실행한다. */
+function lower({ table, row, lowered }: Own): string {
+  const values = Object.entries(lowered)
+  if (values.length === 0) return ''
+  return `set local session_replication_role = replica; update ${tableSql(table.name)} set ${values.map(([name, value]) => `${ident(name)} = ${literal(value!)}`).join(', ')} where ${ident(table.owner!.column)}::text = ${literal(row[table.owner!.column]!)}; set local session_replication_role = origin;`
+}
+
 const isMine = ({ table, row }: Own) => `${ident(table.owner!.column)}::text = ${literal(row[table.owner!.column]!)}`
 
 /** 요청이 성공해도 트리거가 값을 되돌릴 수 있으므로, 값이 실제로 들어갔는지 확인한다. */
@@ -142,7 +152,7 @@ function plan(own: Own, way: Way, values: Row): { setup: string; first: First } 
   const target = tableSql(table.name)
   const check = `select exists(select 1 from ${target} where ${[isMine(own), ...Object.entries(values).map(([name, value]) => `${ident(name)}::text = ${literal(value!)}`)].join(' and ')}) as ok`
   if (way === 'update')
-    return { setup: '', first: { sql: `update ${target} set ${Object.entries(values).map(([name, value]) => `${ident(name)} = ${literal(value!)}`).join(', ')} where ${isMine(own)}`, check } }
+    return { setup: lower(own), first: { sql: `update ${target} set ${Object.entries(values).map(([name, value]) => `${ident(name)} = ${literal(value!)}`).join(', ')} where ${isMine(own)}`, check } }
   const required = table.columns.filter((c) => !c.generated && row[c.name] != null && (c.name === table.owner!.column || (c.notNull && !c.hasDefault))).map((c) => [c.name, row[c.name]] as const)
   const input = Object.entries({ ...Object.fromEntries(required), ...values })
   return {

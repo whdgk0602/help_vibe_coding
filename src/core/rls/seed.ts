@@ -356,9 +356,20 @@ export function allowedValues(checks: Check[], column: string): string[] {
   return leastPrivilegedFirst(values.map((value) => value.replaceAll("''", "'")))
 }
 
+const PRIVILEGED = /admin|owner|super|root|moderator|manager|staff|editor|관리|운영/i
+
+/** 권한이 있어 보이는 값이면, 대신 쓸 수 있는 권한 없는 값. 없으면 undefined */
+export function unprivileged(table: TableInfo, column: string, value: string | null | undefined): string | undefined {
+  if (value == null || !PRIVILEGED.test(value)) return undefined
+  const all = leastPrivilegedFirst(table.columns.find(({ name }) => name === column)?.enumValues ?? allowedValues(table.checks, column))
+  // 모두 권한 이름이면 staff처럼 맡은 범위가 좁은 쪽을 고른다.
+  const lowest = all.find((other) => !PRIVILEGED.test(other)) ?? all.find((other) => /staff|editor/i.test(other))
+  return lowest === value ? undefined : lowest
+}
+
 /** 테스트 회원이 관리자가 되면 정상적인 관리자 정책이 뚫린 것처럼 보인다. */
 function leastPrivilegedFirst(values: string[]): string[] {
-  const rank = (value: string) => (/admin|owner|super|root|moderator|manager|staff|editor|관리|운영/i.test(value) ? 1 : 0)
+  const rank = (value: string) => (PRIVILEGED.test(value) ? 1 : 0)
   return [...values].sort((a, b) => rank(a) - rank(b))
 }
 
