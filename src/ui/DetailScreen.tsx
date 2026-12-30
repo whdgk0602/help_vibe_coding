@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { RULE_OPERATIONS } from '../core/rls/judge'
+import { operationsFor } from '../core/rls/judge'
 import { type Actor, type AttackResult, type Finding, type Operation } from '../core/rls/types'
 import { type ResultState, rostersOf, verificationOf } from '../flow/state'
 import styles from './DetailScreen.module.css'
@@ -23,7 +23,7 @@ export function DetailScreen({ finding, state, drafts, onEdit, onVerify, onToggl
   const [side, setSide] = useState<Side>('after')
   const [copied, setCopied] = useState<'yes' | 'no'>()
   const table = finding.id.slice(finding.ruleId.length + 1)
-  const operations: readonly Operation[] = RULE_OPERATIONS[finding.ruleId as keyof typeof RULE_OPERATIONS] ?? []
+  const operations = operationsFor(finding.ruleId)
   const before = state.scan.attacks.filter((a) => a.table === table)
   const sql = drafts[table] ?? finding.fix?.sql
   const verification = verificationOf(state.verifications, table, sql)

@@ -151,6 +151,12 @@ const TABLE = [
 ].map(pattern)
 
 const VIEW = pattern('^create (?:or replace )?(?:materialized )?view (?:if not exists )?NAME')
+/** 문장이 만드는 뷰 */
+export function viewOf(sql: string): string | undefined {
+  const match = VIEW.exec(stripComments(sql))
+  return match ? normalizeName(match[1]!) : undefined
+}
+
 const FUNCTION = pattern('^create (?:or replace )?function NAME')
 
 const GRANT = new RegExp(

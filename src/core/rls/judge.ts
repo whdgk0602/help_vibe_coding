@@ -14,6 +14,8 @@ export interface JudgeInput {
   failures: MigrationFailure[]
   /** 사용자가 공개 의도로 지정한 테이블. 읽기 판정에만 적용한다. */
   publicTables: Set<string>
+  /** 본인 것만 보이는 것을 확인한 뷰 */
+  closedViews?: Set<string>
   /** 회원이 스스로 바꿀 수 있는 권한 값 */
   promotions?: Omit<Promotions, 'possible'>
 }
@@ -25,6 +27,11 @@ export const RULE_OPERATIONS = {
 } as const satisfies Record<string, Operation[]>
 
 type AccessRule = keyof typeof RULE_OPERATIONS
+
+/** 이 규칙이 시도하는 작업 */
+export const operationsFor = (ruleId: string): readonly Operation[] =>
+  ruleId === 'rls/view' ? ['select', 'insert', 'update', 'delete'] : RULE_OPERATIONS[ruleId as AccessRule] ?? []
+
 const RULES = Object.keys(RULE_OPERATIONS) as AccessRule[]
 const RULE_LABEL: Record<AccessRule, string> = { 'rls/read': '읽기', 'rls/write': '수정·삭제', 'rls/insert': '추가' }
 const STATUS_ORDER: Status[] = ['reproduced', 'confirmed', 'needs_review', 'inconclusive', 'passed']
@@ -58,16 +65,56 @@ export function judge(input: JudgeInput): Finding[] {
     if (name.startsWith('public.') && !findings.some((f) => f.id === id))
       findings.push({ id, ruleId, status: 'inconclusive', title: `${short(name)} ${kind}를 점검하지 못했습니다.`, impact: describeFailure(failure), evidence: [] })
   }
-  for (const view of input.catalog.unsafeViews)
-    findings.push(review('rls/view', view, `${short(view)} 뷰가 접근 제한을 우회할 수 있습니다.`,
-      '이 뷰는 만든 사람의 권한으로 실행되어, 원본 테이블의 RLS가 올바라도 모든 행이 보일 수 있습니다.',
-      `공개할 데이터가 아니라면 security_invoker를 켜세요. 예: alter view ${short(view)} set (security_invoker = on);`))
+  const leaking = input.attacks.filter((a) => a.view && a.actor !== 'userA' && a.outcome === 'allowed').map((a) => a.table)
+  for (const view of new Set([...input.catalog.unsafeViews, ...leaking])) findings.push(judgeView(view, input))
   for (const name of input.catalog.definerFunctions)
     findings.push(review('rls/definer', name, `${short(name)} 함수가 접근 제한을 우회할 수 있습니다.`,
       '이 함수는 만든 사람의 권한으로 실행되며 외부에서 호출할 수 있습니다.',
       '함수 안에서 auth.uid()로 호출한 사람을 확인하는지 살펴보세요. 외부 호출이 필요 없으면 execute 권한을 회수하세요.'))
 
   return sortFindings(findings)
+}
+
+/** 뷰로만 되는 일이 있으면 원본 테이블의 접근 제한을 우회한 것이다. */
+function judgeView(view: string, { attacks: all, closedViews }: JudgeInput): Finding {
+  const attacks = all.filter((a) => a.table === view)
+  const name = short(view)
+  const guidance = `공개할 데이터가 아니라면 security_invoker를 켜세요. 예: alter view ${name} set (security_invoker = on);`
+  const allowed = attacks.filter((a) => a.actor !== 'userA' && a.outcome === 'allowed')
+  if (allowed.length === 0) {
+    if (closedViews?.has(view))
+      return { id: `rls/view:${view}`, ruleId: 'rls/view', status: 'passed', evidence: asEvidence(attacks), title: `${name} 뷰로 다른 사람의 데이터에 접근하지 못했습니다.`, impact: '이 점검에서는 문제가 나오지 않았습니다.' }
+    return review('rls/view', view, `${name} 뷰가 접근 제한을 우회할 수 있습니다.`,
+      '이 뷰는 만든 사람의 권한으로 실행되어, 원본 테이블의 RLS가 올바라도 모든 행이 보일 수 있습니다.', guidance)
+  }
+  const doing = (...operations: Operation[]) => allowed.filter((a) => operations.includes(a.operation))
+  const whoOf = (some: AttackResult[]) => (some.some((a) => a.actor === 'anon') ? '비회원' : '다른 회원')
+  const labels = [...new Set(allowed.flatMap((a) => a.view!.labels))]
+  const writes = doing('update', 'delete')
+  const inserts = doing('insert')
+  const condition = allowed.find((a) => a.condition)?.condition
+  if (condition) {
+    const risky = labels.length > 0 || writes.length + inserts.length > 0
+    return { ...review('rls/view', view, `특정 상태의 데이터는 ${name} 뷰로 다른 사람도 ${writes.length > 0 ? '바꿀' : '볼'} 수 있습니다.`,
+      `원본 테이블에서는 막힌 데이터입니다. 이 조건을 만족하는 행에 접근했습니다: ${condition}${labels.length > 0 ? `. 읽힌 정보: ${labels.join(', ')}` : ''}`,
+      `이 상태의 데이터를 공개하는 뷰라면 정상입니다. ${guidance}`, attacks), severity: risky ? 'high' : 'low' }
+  }
+  const base = { id: `rls/view:${view}`, ruleId: 'rls/view', status: 'reproduced' as const, evidence: asEvidence(attacks), fix: { guidance } }
+  const bypass = '이 뷰는 원본 테이블의 접근 정책을 따르지 않습니다.'
+  if (writes.length > 0) {
+    const verbs = [writes.some((a) => a.operation === 'update') && '수정', writes.some((a) => a.operation === 'delete') && '삭제'].filter(Boolean).join('·')
+    return { ...base, severity: 'high', title: `${whoOf(writes)}이 ${name} 뷰로 다른 회원의 ${short(writes[0]!.view!.base!)} 데이터를 ${verbs}했습니다.`,
+      impact: `${bypass} 다른 사람의 데이터를 망가뜨리거나 없앨 수 있습니다.${labels.length > 0 ? ` ${objectOf(labels.join(', '))} 읽을 수도 있습니다.` : ''}` }
+  }
+  const exposed = allowed.filter((a) => a.view!.labels.length > 0)
+  if (exposed.length > 0)
+    return { ...base, severity: 'high', title: `${whoOf(exposed)}이 ${name} 뷰로 다른 회원의 ${objectOf(labels.join(', '))} 읽었습니다.`,
+      impact: `${bypass} ${whoOf(exposed) === '비회원' ? '로그인하지 않은 누구나' : '가입한 누구나'} 다른 사람의 개인정보를 모두 가져갈 수 있습니다.` }
+  if (inserts.length > 0)
+    return { ...base, severity: 'medium', title: `${whoOf(inserts)}이 ${name} 뷰로 ${short(inserts[0]!.view!.base!)}에 다른 회원 명의로 데이터를 추가했습니다.`,
+      impact: `${bypass} 다른 사람이 쓴 것처럼 데이터를 꾸며 낼 수 있습니다.` }
+  return review('rls/view', view, `${whoOf(allowed)}이 ${name} 뷰로 원본 테이블에서는 막힌 데이터를 읽을 수 있습니다.`,
+    '읽힌 값 중에 민감한 정보는 찾지 못했습니다. 공개 이름이나 통계처럼 공개할 데이터라면 정상입니다. 아니라면 막아야 합니다.', guidance, attacks)
 }
 
 /** 심한 것부터 */

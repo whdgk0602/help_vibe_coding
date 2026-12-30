@@ -55,6 +55,38 @@ export async function runAs(
   }
 }
 
+export type Comparison =
+  | { ok: true; rows: Row[]; direct: Row[]; /** 읽을 때마다 값이 바뀌거나 직접 읽지 못하면 비교할 수 없다. */ comparable: boolean }
+  | { ok: false; code: string; message: string }
+type Row = Record<string, string | null>
+
+/**
+ * 행위자로 sql을 읽고, 관리자가 follow를 실행한 뒤 direct를 이어서 읽는다. now()가 같도록 한 트랜잭션에서 하고 항상 롤백한다.
+ * direct를 읽을 권한이 없으면 볼 수 있는 행이 없는 것이다.
+ */
+export async function compareAs(db: PGlite, actor: Actor, sql: string, direct: string, setup: string, follow: string): Promise<Comparison> {
+  const { role } = IDENTITY[actor]
+  await db.exec('begin')
+  try {
+    if (setup.trim()) await db.exec(setup)
+    await db.query(`select set_config('request.jwt.claims', $1, true)`, [JSON.stringify(IDENTITY[actor])])
+    await db.exec(`set local row_security = on; set local role ${role}`)
+    const { rows } = await db.query<Row>(sql)
+    try {
+      await db.exec(`reset role; ${follow} set local role ${role}`)
+      const first = (await db.query<Row>(direct)).rows
+      const again = (await db.query<Row>(direct)).rows
+      return { ok: true, rows, direct: first, comparable: JSON.stringify(first) === JSON.stringify(again) }
+    } catch (error) {
+      return { ok: true, rows, direct: [], comparable: describe(error).code === '42501' }
+    }
+  } catch (error) {
+    return { ok: false, ...describe(error) }
+  } finally {
+    await db.exec('rollback')
+  }
+}
+
 /** 실패하면 이유를 돌려준다. 끝나면 관리자 역할이다. */
 async function prepare(db: PGlite, { sql, check }: First): Promise<string | undefined> {
   try {

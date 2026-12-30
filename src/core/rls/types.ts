@@ -59,6 +59,8 @@ export interface AttackResult {
     /** 회원이 그 조직을 볼 수 있음. 아니면 id를 따로 알아야 한다. */
     visible: boolean
   }
+  /** table이 뷰임. labels는 읽힌 A의 민감한 값, base는 뷰로 바꾼 원본 테이블 */
+  view?: { labels: string[]; base?: string }
   code?: string
   message?: string
 }

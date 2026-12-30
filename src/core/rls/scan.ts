@@ -3,16 +3,17 @@ import { attackAll } from './attack'
 import { type Catalog, readCatalog, type TableInfo } from './catalog'
 import { buildFix } from './fix'
 import { findJoins } from './join'
-import { judge, RULE_OPERATIONS } from './judge'
+import { judge, operationsFor } from './judge'
 import { openBranches, openPolicies, policiesFor } from './policy'
 import { trustingPolicies } from './metadata'
-import { type Count, createDb, type MigrationFailure, runMigrations, sortFiles, type SqlFile, tablesOf } from './migrate'
+import { type Count, createDb, type MigrationFailure, runMigrations, sortFiles, type SqlFile, tablesOf, viewOf } from './migrate'
 import { readSources } from './privilege'
 import { findPromotions } from './promotion'
 import { seed } from './seed'
 import { splitSql } from './split'
 import { literal, tableSql } from './sql'
 import type { Actor, AttackResult, Finding, GrantMode, Operation } from './types'
+import { attackViews, fixView } from './view'
 
 export type OnProgress = (step: 'db' | 'migrate' | 'seed' | 'attack', done?: number, total?: number) => void
 
@@ -57,9 +58,16 @@ export async function scan(files: SqlFile[], options: ScanOptions = {}): Promise
     const seeded = await seed(db, catalog, count('seed'))
     onProgress?.('attack')
     const promotions = await findPromotions(db, catalog, seeded)
-    const attacks = await attackAll(db, catalog, seeded, promotions, await findJoins(db, catalog, seeded), undefined, count('attack'))
-    const findings = judge({ catalog, attacks, seedFailed: seeded.failed, failures, publicTables, promotions })
+    const tableAttacks = await attackAll(db, catalog, seeded, promotions, await findJoins(db, catalog, seeded), undefined, count('attack'))
+    const views = await attackViews(db, catalog, seeded, tableAttacks)
+    const attacks = [...tableAttacks, ...views.attacks]
+    const findings = judge({ catalog, attacks, seedFailed: seeded.failed, failures, publicTables, promotions, closedViews: views.closed })
     attachDetails(findings, catalog, attacks, files)
+    for (const finding of findings.filter((f) => f.ruleId === 'rls/view' && f.status === 'reproduced')) {
+      const sql = await fixView(db, finding.id.slice('rls/view:'.length), catalog, seeded, tableAttacks)
+      finding.fix = sql ? { sql, guidance: '뷰가 원본 테이블의 접근 정책을 따르게 합니다. 관리자용 화면처럼 모두의 데이터를 봐야 하는 곳에서 이 뷰를 쓴다면 서버로 옮겨야 합니다.' }
+        : { guidance: '이 뷰는 security_invoker를 켜는 것만으로는 고칠 수 없습니다. 켤 수 없거나 본인도 볼 수 없게 됩니다. 외부에서 쓰지 않는 뷰라면 anon과 authenticated의 권한을 모두 회수하세요. 앱에서 쓴다면 뷰의 조건에 본인 확인(auth.uid())을 넣고 추가·수정·삭제 권한을 회수하세요.' }
+    }
     if (grantMode === 'legacy') await noteAssumedGrants(findings, files, () => onProgress?.('attack'))
     return { findings, attacks, failures, grantMode }
   } finally {
@@ -82,11 +90,13 @@ export async function verifyFix(files: SqlFile[], table: string, fixSql: string,
     }
     const catalog = await readCatalog(db)
     const seeded = await seed(db, catalog, count('seed'))
-    if (!seeded.tables.has(table)) return failed(seeded.failed.get(table) ?? '수정 후 테이블을 찾지 못했습니다')
+    const viewed = before.attacks.some((a) => a.view && a.table === table)
+    if (!viewed && !seeded.tables.has(table)) return failed(seeded.failed.get(table) ?? '수정 후 테이블을 찾지 못했습니다')
 
     // 권한을 적어 둔 테이블을 고치는 수정이면, 본인이 그 테이블을 계속 쓸 수 있는지도 본다.
-    const tables = new Set([table, ...before.attacks.flatMap((a) => (a.table === table ? [a.promoted?.table ?? [], a.joined?.raised ? a.joined.table : []].flat() : []))])
+    const tables = new Set([table, ...(catalog.views?.find((v) => viewed && v.name === table)?.uses.map(({ name }) => name) ?? []), ...before.attacks.flatMap((a) => (a.table === table ? [a.promoted?.table ?? [], a.joined?.raised ? a.joined.table : []].flat() : []))])
     const all = await attackAll(db, catalog, seeded, await findPromotions(db, catalog, seeded), await findJoins(db, catalog, seeded), tables)
+    if (viewed) all.push(...(await attackViews(db, catalog, seeded, all, table)).attacks)
     const after = all.filter((a) => a.table === table)
     const same = (a: AttackResult, b: AttackResult) => a.table === b.table && a.actor === b.actor && a.operation === b.operation
     const targets = reproducedOperations(before.findings, table)
@@ -119,8 +129,7 @@ const countAs = (onProgress?: OnProgress) => (step: Parameters<OnProgress>[0]): 
 const inOrder = (operations: Operation[]) =>
   (['select', 'insert', 'update', 'delete'] as const).filter((operation) => operations.includes(operation))
 
-const operationsOf = (finding: Finding): readonly Operation[] =>
-  RULE_OPERATIONS[finding.ruleId as keyof typeof RULE_OPERATIONS] ?? []
+const operationsOf = (finding: Finding) => operationsFor(finding.ruleId)
 
 const reproducedOperations = (findings: Finding[], table: string) =>
   findings.filter((f) => f.status === 'reproduced' && f.id.endsWith(`:${table}`)).flatMap(operationsOf)
@@ -128,8 +137,13 @@ const reproducedOperations = (findings: Finding[], table: string) =>
 /** 원인 SQL의 위치와 수정안을 붙인다. */
 function attachDetails(findings: Finding[], catalog: Catalog, attacks: AttackResult[], files: SqlFile[]) {
   const statements = sortFiles(files).flatMap((file) =>
-    splitSql(file.content).map((s) => ({ ...s, file: file.path, tables: tablesOf(s.sql) })))
+    splitSql(file.content).map((s) => ({ ...s, file: file.path, tables: tablesOf(s.sql), view: viewOf(s.sql) })))
   for (const finding of findings) {
+    const created = finding.ruleId === 'rls/view' && finding.status !== 'passed' && finding.status !== 'inconclusive' ? statements.findLast((s) => finding.id === `rls/view:${s.view}`) : undefined
+    if (created) {
+      finding.location = { file: created.file, line: created.line }
+      finding.evidence.unshift({ kind: 'code', excerpt: created.sql })
+    }
     const table = catalog.tables.find((t) => finding.id === `${finding.ruleId}:${t.name}`)
     if (!table || finding.status === 'passed' || finding.status === 'inconclusive') continue
     if (finding.status === 'reproduced') finding.fix = buildFix(table, findings, attacks, catalog)

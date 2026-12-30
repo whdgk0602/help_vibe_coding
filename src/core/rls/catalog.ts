@@ -57,8 +57,19 @@ export interface TableInfo {
   owner: Owner | null
 }
 
+/** 외부에서 읽을 수 있는 뷰 */
+export interface ViewInfo {
+  name: string
+  columns: string[]
+  /** pg_relation_is_updatable의 값 */
+  updatable: number
+  /** 이 뷰와, 이 뷰가 읽는 모든 테이블(r)과 뷰(v, 구체화된 뷰는 m) */
+  uses: { name: string; kind: string; invoker: boolean; definition: string | null }[]
+}
+
 export interface Catalog {
   tables: TableInfo[]
+  views?: ViewInfo[]
   /** RLS를 우회해 읽을 수 있는 뷰 */
   unsafeViews: string[]
   /** 외부에서 호출할 수 있는 SECURITY DEFINER 함수 */
@@ -124,6 +135,23 @@ where c.relnamespace = 'public'::regnamespace and c.relkind in ('v', 'm') and ${
   and (has_table_privilege('anon', c.oid, 'select') or has_table_privilege('authenticated', c.oid, 'select'))
 order by 1`
 
+const INVOKER = "coalesce(c.reloptions && array['security_invoker=true', 'security_invoker=on', 'security_invoker=1'], false)"
+
+const VIEW_DETAILS = `
+with recursive used(view, rel) as (
+  select c.oid, c.oid from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('v', 'm') and ${NOT_EXTENSION('c.oid')}
+    and (has_any_column_privilege('anon', c.oid, 'select') or has_any_column_privilege('authenticated', c.oid, 'select'))
+  union
+  select u.view, d.refobjid from used u join pg_rewrite r on r.ev_class = u.rel join pg_class e on e.oid = u.rel and e.relkind in ('v', 'm')
+    join pg_depend d on d.classid = 'pg_rewrite'::regclass and d.objid = r.oid and d.refclassid = 'pg_class'::regclass and d.refobjid <> u.rel
+)
+select 'public.' || v.relname as name, pg_relation_is_updatable(v.oid, true) as updatable,
+  (select json_agg(a.attname order by a.attnum) from pg_attribute a where a.attrelid = v.oid and a.attnum > 0 and not a.attisdropped) as columns,
+  json_agg(json_build_object('name', n.nspname || '.' || c.relname, 'kind', case c.relkind when 'p' then 'r' else c.relkind::text end, 'invoker', ${INVOKER},
+    'definition', case when c.relkind in ('v', 'm') then pg_get_viewdef(c.oid) end) order by c.oid) as uses
+from used u join pg_class v on v.oid = u.view join pg_class c on c.oid = u.rel join pg_namespace n on n.oid = c.relnamespace
+group by v.oid, v.relname order by v.relname`
+
 const FUNCTIONS = `
 select distinct 'public.' || p.proname as name from pg_proc p
 where p.pronamespace = 'public'::regnamespace and p.prosecdef and p.prorettype not in ('trigger'::regtype, 'event_trigger'::regtype)
@@ -167,7 +195,7 @@ export async function readCatalog(db: PGlite): Promise<Catalog> {
   for (const table of tables) table.owner ??= ownerViaParent(table, tables)
   const names = async (sql: string) => (await db.query<{ name: string }>(sql)).rows.map((row) => row.name)
   const bodies = (await db.query<MetadataFunction>(BODIES)).rows
-  return { tables, unsafeViews: await names(VIEWS), definerFunctions: await names(FUNCTIONS),
+  return { tables, views: (await db.query<ViewInfo>(VIEW_DETAILS)).rows, unsafeViews: await names(VIEWS), definerFunctions: await names(FUNCTIONS),
     metadataFunctions: metadataFunctions(bodies),
     // Supabase가 제공하는 함수의 본문은 권한을 정하지 않는다.
     functions: bodies.filter(({ name }) => !/^(auth|storage|extensions|realtime|vault)\./.test(name)).map(({ name, body }) => ({ shortName: shortName(name), body: withoutComments(body), called: calledNames(body) })) }
