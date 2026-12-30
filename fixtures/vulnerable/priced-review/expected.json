@@ -1,0 +1,12 @@
+{
+  "findings": [
+    {
+      "ruleId": "rls/insert",
+      "table": "public.reviews",
+      "status": "reproduced"
+    }
+  ],
+  "fixable": [
+    "public.reviews"
+  ]
+}

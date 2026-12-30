@@ -71,7 +71,7 @@ test('대문자와 예약어 이름을 처리한다', async () => {
 })
 
 test('만들 수 없는 테이블만 이유와 함께 실패로 남긴다', async () => {
-  const result = await run(`create table hard(id int primary key, code text not null check (code ~ '^[A-Z]{3}-\\d{9}$'));
+  const result = await run(`create table hard(id int primary key, code text not null check (code ~ '^[A-Z]{3}$' and length(code) = 9));
     create table child(id int primary key, hard_id int not null references hard); create table easy(id int primary key)`)
   expect([...result.failed.keys()].sort()).toEqual(['public.child', 'public.hard'])
   expect(result.failed.get('public.hard')).toMatch(/hard_code_check/)

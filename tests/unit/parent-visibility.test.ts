@@ -46,7 +46,7 @@ describe('부모 행의 상태로 열리는 형태', () => {
     ['safe_owner_parent', base() + reads(on('p.author_id = auth.uid()')), 'read:public.comments', PASS],
     ['safe_both', base() + reads(`author_id = auth.uid() and ${on(LIVE)}`), 'read:public.comments', PASS],
     ['safe_insert_self', `${base()} create policy i on comments for insert with check (author_id = auth.uid() and ${on(LIVE)});`, 'insert:public.comments', PASS],
-    ['safe_paid', `${base()} create policy i on comments for insert with check (${on(`${LIVE} and p.author_id = auth.uid()`)});`, 'insert:public.comments', PASS],
+    ['safe_paid', `${base()} create policy i on comments for insert with check (author_id = auth.uid() and ${on(`${LIVE} and p.author_id = auth.uid()`)});`, 'insert:public.comments', PASS],
     ['safe_member', `${base()} create table members(post_id uuid references posts, user_id uuid references auth.users, primary key(post_id, user_id)); alter table members enable row level security;
       create policy m on members for select using (user_id = auth.uid());
       ${reads(`${on(LIVE)} and exists (select 1 from members m where m.post_id = comments.post_id and m.user_id = auth.uid())`)}`, 'read:public.comments', PASS],
