@@ -1,0 +1,12 @@
+{
+  "findings": [
+    {
+      "ruleId": "rls/view",
+      "table": "public.client_totals",
+      "status": "reproduced"
+    }
+  ],
+  "fixable": [
+    "public.client_totals"
+  ]
+}
