@@ -51,7 +51,7 @@
 
 ## 작업 3: `storage` 테이블
 
-**파일:** `src/core/rls/compat.ts`, `tests/unit/compat.test.ts`
+**파일:** `src/core/rls/compat.ts`, `tests/unit/migrate.test.ts`
 
 - [ ] Supabase 공식 문서와 공개된 `storage` 마이그레이션에서 컬럼 이름과 자료형을 확인한다. 임시로 잴 때는 기억으로 적었다.
 - [ ] 버킷을 크기와 형식 제한까지 적어 만드는 문장, `created_at`과 `metadata`를 읽는 함수, `storage.filename`과 `storage.extension`을 쓰는 함수가 실행되는 테스트를 쓰고 실패를 확인한다.
