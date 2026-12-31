@@ -1,6 +1,8 @@
 import type { PGlite } from '@electric-sql/pglite'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import { createDb, runMigrations } from '../../src/core/rls/migrate'
+import { scan } from '../../src/core/rls/scan'
+import { files } from '../helpers/scan'
 
 let db: PGlite
 beforeEach(async () => { db = await createDb('legacy') })
@@ -100,4 +102,51 @@ test('읽기만 하는 DO 확인 블록의 실패는 판정에 영향을 주지 
     do $$ declare n int; begin select count(*) into n from missing where a in (1); if n = 0 then raise exception 'x'; end if; end $$;
     do $$ declare n int; begin select open_everything() into n from missing; end $$;`)
   expect(failures.map((f) => f.scope)).toEqual(['ignored', 'all'])
+})
+
+const MEMOS = 'create table memos(id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users, body text); alter table memos enable row level security; create policy o on memos for all using (user_id = auth.uid());'
+const statuses = async (sql: string) => {
+  const { findings, failures } = await scan(files(MEMOS + sql))
+  return { failures, memos: findings.filter((f) => f.id.endsWith(':public.memos')).map((f) => f.status), all: findings }
+}
+const PASSED = ['passed', 'passed', 'passed']
+const UNKNOWN = ['inconclusive', 'inconclusive', 'inconclusive']
+
+test.each([
+  'begin; lock table memos in share row exclusive mode; alter table memos add column x int; commit;',
+  '-- 잠금\nLOCK memos;',
+  'begin; savepoint a; alter table memos add column x int; release savepoint a; commit;',
+  'begin; savepoint a; release a; commit;',
+])('잠금과 저장 지점은 판정에 영향을 주지 않는다: %s', async (sql) => {
+  expect(await statuses(sql)).toMatchObject({ failures: [], memos: PASSED })
+})
+
+test('저장 지점으로 되돌리면 무엇이 남는지 모르므로 판정하지 않는다', async () => {
+  expect((await statuses('begin; savepoint a; alter table memos disable row level security; rollback to savepoint a; commit;')).memos).toEqual(UNKNOWN)
+  expect((await statuses('begin; savepoint a; alter table memos disable row level security; rollback to a; commit;')).memos).toEqual(UNKNOWN)
+})
+
+const foreign = (name: string) => `create foreign table ${name} (id text, email text options (column_name 'email'), attrs jsonb) server stripe_server options (object 'customers', rowid_column 'id');`
+test.each(['stripe.customers', 'if not exists stripe.customers', '"stripe"."customers"'])('외부 서비스 테이블을 쓰는 트리거가 있어도 판정한다: %s', async (name) => {
+  const { failures, memos } = await statuses(`create schema stripe; ${foreign(name)}
+    create function mk() returns trigger language plpgsql security definer as $$ begin insert into stripe.customers(email) values ('x'); return new; end $$;
+    create trigger t before insert on memos for each row execute function mk();`)
+  expect(failures).toEqual([])
+  expect(memos).toEqual(PASSED)
+})
+
+test.each(['customers', 'public.customers', '"public"."customers"', 'if not exists public.customers'])('외부 테이블에는 RLS가 없으므로 public에 있으면 판정하지 않는다: %s', async (name) => {
+  const { all, memos } = await statuses(foreign(name))
+  expect(all.filter((f) => f.id.endsWith(':public.customers')).map((f) => f.status)).toEqual(UNKNOWN)
+  expect(memos).toEqual(PASSED)
+})
+
+test('storage의 컬럼과 경로 함수를 쓴다', async () => {
+  expect(await run(`
+    insert into storage.buckets(id, name, public, file_size_limit, allowed_mime_types, type) values ('x', 'x', false, 5242880, array['image/png'], 'STANDARD')
+      on conflict (id) do update set file_size_limit = excluded.file_size_limit;
+    insert into storage.objects(bucket_id, name, owner_id, metadata) values ('x', 'u1/a/photo.PNG', 'u1', '{"size": 1}');
+    create function f() returns boolean language sql as $$ select exists(select 1 from storage.objects where created_at <= now() and updated_at <= now() and (metadata ->> 'size')::int = 1 and path_tokens[1] = owner_id) $$;`)).toEqual([])
+  expect((await db.query(`select f(), storage.filename(name) as file, storage.extension(name) as ext, storage.foldername(name) as folder from storage.objects`)).rows)
+    .toEqual([{ f: true, file: 'photo.PNG', ext: 'PNG', folder: ['u1', 'a'] }])
 })

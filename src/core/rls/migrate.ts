@@ -70,9 +70,11 @@ export async function runMigrations(db: PGlite, files: SqlFile[], onCount?: Coun
   const total = sources.reduce((sum, { statements }) => sum + statements.length, 0)
   let done = 0
   for (const { file, statements } of sources) {
-    for (const { sql, line } of statements) {
+    for (const { sql: written, line } of statements) {
       onCount?.(++done, total)
-      if (/^(begin|start\s+transaction|commit|end|rollback)\b(?!\s+(to|prepared))/i.test(sql)) continue
+      // 한 문장씩 실행하므로 트랜잭션이 없다. 되돌리는 rollback to는 앞의 변경을 취소하므로 건너뛰지 않는다.
+      if (/^(begin|start\s+transaction|commit|end|rollback)\b(?!\s+(to|prepared))|^(lock|savepoint|release)\b/i.test(written)) continue
+      const sql = withoutServer(written) ?? written
       if (/^copy\b[\s\S]*\bfrom\s+stdin\b/i.test(sql)) {
         // 데이터가 따라오는 COPY는 실행하면 입력을 기다리며 멈춘다. 데이터는 점검에 필요 없다.
         failures.push({ file: file.path, line, code: 'SKIPPED', message: 'COPY 데이터는 건너뛰었습니다', scope: 'ignored' })
@@ -162,6 +164,20 @@ const FUNCTION = pattern('^create (?:or replace )?function NAME')
 export function functionOf(sql: string): string | undefined {
   const match = FUNCTION.exec(stripComments(sql))
   return match ? normalizeName(match[1]!) : undefined
+}
+
+const FOREIGN = pattern('^create foreign table (if not exists )?NAME')
+
+/**
+ * Stripe 같은 외부 서비스의 테이블은 연결할 수 없으므로 같은 컬럼의 빈 테이블로 만든다. 이 테이블을 쓰는 트리거가 실행되게 하려는 것이다.
+ * 외부 테이블에는 RLS가 없어, 점검하는 public에 있으면 바꾸지 않고 판정 불가로 남긴다.
+ */
+function withoutServer(sql: string): string | undefined {
+  const text = stripComments(sql)
+  const match = FOREIGN.exec(text)
+  if (!match || normalizeName(match[2]!).startsWith('public.')) return undefined
+  const options = /\boptions\s*\((?:'(?:[^']|'')*'|[^')])*\)/gi
+  return text.replace(options, '').replace(/^create\s+foreign/i, 'create').replace(/\)\s*server\s+[^)]*$/i, ')')
 }
 
 const GRANT = new RegExp(
