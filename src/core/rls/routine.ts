@@ -142,10 +142,10 @@ async function attackRoutine(context: Context, routine: RoutineInfo, reached: Ro
   const follow = reached.filter((r) => r.definer && !context.helpers.has(r.signature)).map((r) => `alter function ${r.signature} security invoker;`).join(' ')
   const run = async (actor: Actor, { values }: Call, setup = '') => {
     const sql = `select to_jsonb(r) as r from ${routine.target}(${values.map((value, i) => `${literal(value)}::${routine.types[i]}`).join(', ')}) r`
-    const done = await callAs(db, actor, sql, setup, snapshot)
+    const done = await callAs(db, actor, sql, setup, routine.volatile ? snapshot : `select '[]'::json as state`)
     if (!done.ok) return { ok: false as const, code: done.code, message: done.message, rows: [] as Row[], effects: [] as Effect[], touched: false }
     const [before, after] = [done.before as State, done.after as State]
-    return { ok: true as const, rows: done.rows.flatMap((r) => asRow(r, routine.shortName)), effects: effectsOf(before, after, watched), touched: JSON.stringify(before) !== JSON.stringify(after) }
+    return { ok: true as const, rows: done.rows.flatMap((r) => asRow(r, routine.shortName)), effects: effectsOf(before, after, routine.volatile ? watched : []), touched: JSON.stringify(before) !== JSON.stringify(after) }
   }
   const entry = (actor: Actor, operation: Operation, outcome: AttackResult['outcome'], routineOf: Partial<NonNullable<AttackResult['routine']>> = {}, more: Partial<AttackResult> = {}): AttackResult =>
     ({ actor, operation, table: routine.name, outcome, affectedRows: outcome === 'allowed' ? 1 : 0, routine: { signature: routine.signature, labels: [], ...routineOf }, ...more })

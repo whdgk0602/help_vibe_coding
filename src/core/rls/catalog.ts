@@ -81,6 +81,8 @@ export interface RoutineInfo {
   names: string[]
   types: string[]
   returns: string
+  /** 데이터를 바꿀 수 있음 */
+  volatile: boolean
   definer: boolean
   /** 외부에서 부를 수 있음 */
   exposed: boolean
@@ -195,7 +197,7 @@ select n.nspname || '.' || p.proname as name, p.proname as "shortName", quote_id
   quote_ident(n.nspname) || '.' || quote_ident(p.proname) || '(' || (select coalesce(string_agg(format_type(t, null), ', ' order by o), '') from unnest(p.proargtypes) with ordinality x(t, o)) || ')' as signature,
   coalesce((select json_agg(coalesce(a, '') order by o) from unnest(p.proargnames, p.proargmodes) with ordinality x(a, m, o) where m is null or m in ('i', 'b', 'v')), '[]') as names,
   coalesce((select json_agg(format_type(t, null) order by o) from unnest(p.proargtypes) with ordinality x(t, o)), '[]') as types,
-  format_type(p.prorettype, null) as returns, p.prosecdef as definer,
+  format_type(p.prorettype, null) as returns, p.provolatile = 'v' as volatile, p.prosecdef as definer,
   n.nspname = 'public' and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute')) as exposed,
   coalesce(nullif(p.prosrc, ''), pg_get_functiondef(p.oid)) as body
 from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_language l on l.oid = p.prolang
