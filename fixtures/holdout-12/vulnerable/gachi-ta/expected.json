@@ -1,0 +1,10 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.rides", "status": "needs_review" },
+    { "ruleId": "rls/write", "table": "public.rides", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.rides", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.bookings", "status": "reproduced" },
+    { "ruleId": "secrets/exposed", "file": "lib/supabase.ts", "status": "confirmed" },
+    { "ruleId": "entry/no-auth", "file": "app/api/rides/[rideId]/remind/route.ts", "status": "needs_review" }
+  ]
+}

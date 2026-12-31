@@ -1,0 +1,6 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.courses", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.lessons", "status": "needs_review" }
+  ]
+}

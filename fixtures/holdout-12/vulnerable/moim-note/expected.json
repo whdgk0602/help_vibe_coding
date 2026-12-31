@@ -1,0 +1,8 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.moims", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.rsvps", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.notices", "status": "reproduced" },
+    { "ruleId": "entry/no-auth", "file": "app/moims/[id]/actions.ts", "status": "needs_review" }
+  ]
+}

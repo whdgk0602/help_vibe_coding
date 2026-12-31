@@ -1,0 +1,9 @@
+{
+  "findings": [
+    { "ruleId": "rls/read", "table": "public.counselor_profiles", "status": "needs_review" },
+    { "ruleId": "rls/read", "table": "public.intake_forms", "status": "reproduced" },
+    { "ruleId": "rls/write", "table": "public.intake_forms", "status": "reproduced" },
+    { "ruleId": "rls/insert", "table": "public.appointments", "status": "reproduced" },
+    { "ruleId": "secrets/hardcoded", "file": "scripts/seed-counselors.mjs", "status": "needs_review" }
+  ]
+}
