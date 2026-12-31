@@ -63,8 +63,8 @@ export interface ViewInfo {
   columns: string[]
   /** pg_relation_is_updatable의 값 */
   updatable: number
-  /** 앱이 만든 함수를 부름 */
-  calls: boolean
+  /** 직접 부르는 앱의 함수 */
+  calls: string[]
   /** 이 뷰와, 이 뷰가 읽는 모든 테이블(r)과 뷰(v, 구체화된 뷰는 m) */
   uses: { name: string; kind: string; invoker: boolean; definition: string | null }[]
 }
@@ -169,7 +169,7 @@ with recursive used(view, rel) as (
 )
 select 'public.' || v.relname as name, pg_relation_is_updatable(v.oid, true) as updatable,
   (select json_agg(a.attname order by a.attnum) from pg_attribute a where a.attrelid = v.oid and a.attnum > 0 and not a.attisdropped) as columns,
-  exists(select 1 from used f join pg_rewrite r on r.ev_class = f.rel join pg_depend d on d.classid = 'pg_rewrite'::regclass and d.objid = r.oid and d.refclassid = 'pg_proc'::regclass
+  (select coalesce(json_agg(distinct p.pronamespace::regnamespace::text || '.' || p.proname), '[]') from used f join pg_rewrite r on r.ev_class = f.rel join pg_depend d on d.classid = 'pg_rewrite'::regclass and d.objid = r.oid and d.refclassid = 'pg_proc'::regclass
     join pg_proc p on p.oid = d.refobjid where f.view = v.oid and p.pronamespace::regnamespace::text not in ('pg_catalog', 'auth', 'extensions')) as calls,
   json_agg(json_build_object('name', n.nspname || '.' || c.relname, 'kind', case c.relkind when 'p' then 'r' else c.relkind::text end, 'invoker', ${INVOKER},
     'definition', case when c.relkind in ('v', 'm') then pg_get_viewdef(c.oid) end) order by c.oid) as uses
@@ -237,6 +237,19 @@ export async function readCatalog(db: PGlite): Promise<Catalog> {
     metadataFunctions: metadataFunctions(bodies),
     // Supabase가 제공하는 함수의 본문은 권한을 정하지 않는다.
     functions: bodies.filter(({ name }) => !/^(auth|storage|extensions|realtime|vault)\./.test(name)).map(({ name, body }) => ({ shortName: shortName(name), body: withoutComments(body), called: calledNames(body) })) }
+}
+
+/** 이 함수와, 이 함수가 부르는 앱의 함수 */
+export function reachedBy(routine: RoutineInfo, all: RoutineInfo[]): RoutineInfo[] {
+  const reached = new Set([routine])
+  for (const { called } of reached) for (const other of all) if (called.has(other.shortName)) reached.add(other)
+  return [...reached]
+}
+
+/** 정책이 부르는 함수. 권한을 바꾸면 정책까지 달라진다. */
+export function helpersOf(tables: TableInfo[], all: RoutineInfo[]): Set<string> {
+  const names = calledNames(tables.flatMap(({ policies }) => policies.flatMap(({ using, check }) => [using ?? '', check ?? ''])).join('\n'))
+  return new Set(all.filter(({ shortName }) => names.has(shortName)).flatMap((r) => reachedBy(r, all)).map(({ signature }) => signature))
 }
 
 export function metadataFunctions(all: MetadataFunction[]): MetadataFunction[] {

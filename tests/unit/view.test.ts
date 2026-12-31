@@ -57,6 +57,12 @@ describe('설명과 수정안', () => {
   })
 })
 
+test('새는 곳이 함수면 함수를 고치라고 한다', async () => {
+  const { view } = await run(views.leak_function![0])
+  expect(view!.fix!.sql).toBeUndefined()
+  expect(view!.fix!.guidance).toContain('private.f 함수')
+})
+
 test('이름이 특이하거나 뷰가 여러 개여도 따로 판정한다', async () => {
   const { findings, attacks } = await run(`${T}create view "내 고객" as select * from clients where user_id = auth.uid() with check option; create view "Order" as select phone from clients;`)
   const get = (name: string) => findings.find((f) => f.id === `rls/view:public.${name}`)!.status

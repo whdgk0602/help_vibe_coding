@@ -1,0 +1,15 @@
+{
+  "findings": [
+    {
+      "ruleId": "rls/definer",
+      "table": "public.get_client",
+      "status": "reproduced"
+    },
+    {
+      "ruleId": "rls/definer",
+      "table": "public.delete_client",
+      "status": "reproduced"
+    }
+  ],
+  "fixable": []
+}

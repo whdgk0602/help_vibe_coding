@@ -58,6 +58,14 @@ export const views: Record<string, [string, Expected]> = {
   own_now: [`${T}create view v as select id, phone, now() - created_at as age from clients where user_id = auth.uid();`, PASS],
   own_state: [`${T}create view v as select id, phone from clients where user_id = auth.uid() and status = 'published';`, PASS],
 
+  /** security_invoker를 켰지만 안에서 부르는 함수가 샌다. */
+  leak_function: [`${T}${PRIVATE}grant usage on schema private to anon, authenticated; create function private.f() returns setof public.clients language sql security definer as $$ select * from public.clients $$; create view v with (security_invoker = on) as select * from private.f();`, LEAK],
+  /** 본인인지 묻는 함수를 부르는 정상 뷰 */
+  function_helper: [`${T}${PRIVATE}grant usage on schema private to anon, authenticated; create function private.mine(i uuid) returns boolean language sql security definer as $$ select exists(select 1 from public.clients where id = i and user_id = auth.uid()) $$; create view v with (security_invoker = on) as select * from clients where private.mine(id);`, null],
+  /** 함수가 보는 명단에는 정책이 없어, 함수의 권한을 바꾸면 B는 자기 것도 못 본다. */
+  function_team: [`${T}${PRIVATE}grant usage on schema private to anon, authenticated; create table staff(user_id uuid primary key references auth.users, phone text); alter table staff enable row level security; create function private.me() returns setof public.staff language sql security definer as $$ select * from public.staff where user_id = auth.uid() $$; create view v with (security_invoker = on) as select * from private.me();`, null],
+  function_roster: [`${T}${PRIVATE}grant usage on schema private to anon, authenticated; create table admin_users(id serial primary key, user_id uuid not null unique references auth.users); alter table admin_users enable row level security; create function private.all() returns setof public.clients language sql security definer as $$ select * from public.clients where exists(select 1 from public.admin_users where user_id = auth.uid()) $$; create view v with (security_invoker = on) as select * from private.all();`, null],
+
   revoked: [`${T}create view v as select * from clients; revoke all on v from anon, authenticated;`, null],
   invoker: [`${T}create view v with (security_invoker = on) as select * from clients;`, null],
 }

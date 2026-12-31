@@ -45,6 +45,12 @@ describe('설명', () => {
   })
 })
 
+test('이름이 같은 컬럼이 다른 테이블에 많아도 함수가 보는 테이블로 시험한다', async () => {
+  const others = Array.from({ length: 12 }, (_, i) => `create table t${i}(id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users); alter table t${i} enable row level security; create policy o on t${i} for all using (user_id = auth.uid());`).join('\n')
+  expect((await run(others + routines.own_by_id![0])).found!.status).toBe('passed')
+  expect((await run(others + routines.delete_by_id![0])).found!.status).toBe('reproduced')
+})
+
 test('다른 테이블의 판정을 바꾸지 않는다', async () => {
   const strip = (r: Awaited<ReturnType<typeof run>>) => r.findings.filter((f) => f.ruleId !== 'rls/definer').map((f) => [f.id, f.status])
   expect(strip(await run(routines.delete_user![0]))).toEqual(strip(await run(TABLES)))

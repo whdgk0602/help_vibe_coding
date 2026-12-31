@@ -1,18 +1,18 @@
 import type { PGlite } from '@electric-sql/pglite'
-import type { Catalog, RoutineInfo, TableInfo } from './catalog'
+import { type Catalog, helpersOf, reachedBy, type RoutineInfo, type TableInfo } from './catalog'
 import { tablesBehind } from './join'
-import { calledNames, mentionsMetadata, withoutComments } from './metadata'
+import { mentionsMetadata, withoutComments } from './metadata'
 import type { Promotions } from './promotion'
 import { allowedValues, ownerRowGone, type Row, type SeedResult, unprivileged } from './seed'
 import { callAs } from './session'
 import { ident, literal, tableSql } from './sql'
 import { type Actor, type AttackResult, type Operation, USER_A, USER_B } from './types'
-import { labelsIn, rowIs, type Secret, secretsOf } from './view'
+import { labelsIn, mentions, rowIs, type Secret, secretsOf } from './view'
 
 const MAX_CALLS = 24
 const MAX_VALUES = 8
-/** 함수 하나에 쓰는 시간. 한 번의 호출은 중간에 멈출 수 없다. */
-const BUDGET_MS = 1000
+/** 함수 하나에 쓰는 시간. PC 속도에 따라 결과가 달라지지 않게 넉넉히 둔다. 한 번의 호출은 중간에 멈출 수 없다. */
+const BUDGET_MS = 4000
 const MARK = '뚫어봄 표시'
 /** 이 이름의 값은 다른 회원이 모르므로 공격에 쓰지 않는다. */
 const UNKNOWABLE = /token|code|secret|invite|invitation|hash|(^|_)key$/i
@@ -52,7 +52,7 @@ export async function attackRoutines(db: PGlite, catalog: Catalog, seeded: SeedR
   const routines = all.filter((r) => r.exposed && (r.definer || reachedBy(r, all).some((other) => other.definer && !other.exposed)))
   if (routines.length === 0) return found
   const watched = watchedTables(catalog, seeded)
-  const context: Context = { db, catalog, seeded, promotions, secrets: secretsOf(catalog, seeded), watched, snapshot: snapshotSql(watched), helpers: helpersOf(catalog, all) }
+  const context: Context = { db, catalog, seeded, promotions, secrets: secretsOf(catalog, seeded), watched, snapshot: snapshotSql(watched), helpers: helpersOf(catalog.tables, all) }
   const open = new Set<string>()
   for (const routine of routines) {
     const { attacks, closed } = await attackRoutine(context, routine, reachedBy(routine, all))
@@ -62,18 +62,6 @@ export async function attackRoutines(db: PGlite, catalog: Catalog, seeded: SeedR
   }
   for (const name of open) found.closed.delete(name)
   return found
-}
-
-/** 이 함수와, 이 함수가 부르는 앱의 함수 */
-function reachedBy(routine: RoutineInfo, all: RoutineInfo[]): RoutineInfo[] {
-  const reached = new Set([routine])
-  for (const { called } of reached) for (const other of all) if (called.has(other.shortName)) reached.add(other)
-  return [...reached]
-}
-
-function helpersOf(catalog: Catalog, all: RoutineInfo[]): Set<string> {
-  const names = calledNames(catalog.tables.flatMap(({ policies }) => policies.flatMap(({ using, check }) => [using ?? '', check ?? ''])).join('\n'))
-  return new Set(all.filter(({ shortName }) => names.has(shortName)).flatMap((r) => reachedBy(r, all)).map(({ signature }) => signature))
 }
 
 function watchedTables(catalog: Catalog, seeded: SeedResult): Watched[] {
@@ -147,7 +135,9 @@ async function attackRoutine(context: Context, routine: RoutineInfo, reached: Ro
   const body = reached.map((r) => r.body).join('\n;\n')
   if (mayNotEnd(body)) return { attacks: [], closed: false }
 
-  const { calls, complete } = callsFor(routine, context)
+  // 다른 테이블의 id를 넣어도 얻을 것이 없다. 어느 테이블을 보는지 모르면 모두 쓴다.
+  const looked = watched.filter(({ table }) => mentions(body, table.name.slice('public.'.length)))
+  const { calls, complete } = callsFor(routine, catalog, looked.length > 0 ? looked : watched)
   const started = Date.now()
   const follow = reached.filter((r) => r.definer && !context.helpers.has(r.signature)).map((r) => `alter function ${r.signature} security invoker;`).join(' ')
   const run = async (actor: Actor, { values }: Call, setup = '') => {
@@ -175,7 +165,7 @@ async function attackRoutine(context: Context, routine: RoutineInfo, reached: Ro
   if (own && (own.rows.length > 0 && routine.returns !== 'void' || ownOperations.size === 0)) ownOperations.add('select')
   for (const operation of ownOperations) attacks.push(entry('userA', operation, 'allowed', {}, operation === 'select' && own ? { rows: own.rows.slice(0, 5) } : {}))
 
-  const mentioned = watched.filter(({ table, rowB }) => rowB[table.owner?.column ?? ''] != null && mentions(body, table.name.slice('public.'.length)))
+  const mentioned = looked.filter(({ table, rowB }) => rowB[table.owner?.column ?? ''] != null)
   const withoutRosters = mentioned.map(({ table, rowB }) => ownerRowGone(table, rowB[table.owner!.column]!)).join(' ')
   let unsure = false
   let ran = 0
@@ -224,7 +214,7 @@ async function attackRoutine(context: Context, routine: RoutineInfo, reached: Ro
   /** 합계처럼 A의 값이 그대로 나오지 않아도, A의 행을 없앴을 때 B의 결과가 달라지면 A의 정보가 섞여 있다. */
   async function dependsOnA(): Promise<boolean> {
     if (/^(void|uuid)$/.test(routine.returns)) return false
-    const gone = watched.filter(({ table, rowA }) => rowA[table.owner?.column ?? ''] != null && mentions(body, table.name.slice('public.'.length))).map(({ table, rowA }) => ownerRowGone(table, rowA[table.owner!.column]!)).join(' ')
+    const gone = looked.filter(({ table, rowA }) => rowA[table.owner?.column ?? ''] != null).map(({ table, rowA }) => ownerRowGone(table, rowA[table.owner!.column]!)).join(' ')
     for (const call of calls) {
       const outputs: string[] = []
       for (const setup of ['', '', gone]) outputs.push(JSON.stringify((await run('userB', call, setup)).rows))
@@ -260,7 +250,7 @@ function asRow(value: unknown, name: string): Row[] {
 const tells = (row: Row) => Object.values(row).some((value) => value !== null && value !== '' && value !== 'false' && value !== '[]' && value !== '{}' && value !== '0')
 
 /** 넣어 볼 인자. 이름이 맞는 컬럼의 값부터 쓴다. complete가 false면 시험하지 못한 값이 있다. */
-function callsFor(routine: RoutineInfo, { catalog, watched }: Context): { calls: Call[]; complete: boolean } {
+function callsFor(routine: RoutineInfo, catalog: Catalog, watched: Watched[]): { calls: Call[]; complete: boolean } {
   let complete = true
   const options = routine.types.map((type, i) => {
     const written = routine.names[i] ?? ''
@@ -311,6 +301,3 @@ function mayNotEnd(body: string): boolean {
   const bounded = (text.match(/\bfor(each)?\s+[\w\s,"]+?\s+(slice\s+\d+\s+)?in\b/gi) ?? []).length
   return /\bpg_sleep/i.test(text) || loops > bounded
 }
-
-const mentions = (sql: string, name: string) =>
-  new RegExp(`(?<![\\p{L}\\p{N}_])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_])`, 'iu').test(sql)
