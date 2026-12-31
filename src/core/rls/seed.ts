@@ -210,6 +210,10 @@ const withoutTriggers = (sql: string) =>
 export const ownerRowGone = (table: TableInfo, value: string) =>
   withoutTriggers(`delete from ${tableSql(table.name)} where ${ident(table.owner!.column)} = ${literal(value)};`)
 
+/** 회원을 이 행의 당사자에서 뺀다. 받는 사람이라서 되는 일을 가려낸다. */
+export const partyGone = (table: TableInfo, columns: string[], where: string) =>
+  withoutTriggers(`update ${tableSql(table.name)} set ${columns.map((name) => `${ident(name)} = '99999999-0000-4000-8000-000000000000'`).join(', ')} where ${where};`)
+
 /** admin_users, staff처럼 명단에 있는 것만으로 권한이 생기는 테이블 */
 export function grantsPrivilege(table: TableInfo): boolean {
   const name = table.name.replace(/^public\./, '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()

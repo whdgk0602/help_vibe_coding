@@ -106,12 +106,13 @@ function judgeRoutine(routine: string, { attacks: all, closedRoutines }: JudgeIn
   const raised = [of('raisedOther'), of('raisedSelf')].find((some) => some.length > 0)
   if (raised)
     return { ...base, title: `${whoOf(raised)}이 ${name} 함수로 ${raised[0]!.routine!.kind === 'raisedSelf' ? '자기 권한을 올렸습니다' : '다른 회원의 권한을 바꿨습니다'}.`, impact: `${bypass} 권한이 필요한 데이터와 기능이 모두 열릴 수 있습니다.` }
-  const writes = of('deleted', 'written')
+  const writes = of('deleted', 'written', 'altered', 'taken')
   const labels = [...new Set(strong.flatMap((a) => a.routine!.labels))]
   if (writes.length > 0) {
-    const verbs = [of('written').length > 0 && '수정', of('deleted').length > 0 && '삭제'].filter(Boolean).join('·')
-    return { ...base, title: `${whoOf(writes)}이 ${name} 함수로 다른 회원의 ${short(writes[0]!.routine!.base!)} 데이터를 ${verbs}했습니다.`,
-      impact: `${bypass} 다른 사람의 데이터를 망가뜨리거나 없앨 수 있습니다.${labels.length > 0 ? ` ${objectOf(labels.join(', '))} 읽을 수도 있습니다.` : ''}` }
+    const verbs = [of('written', 'altered').length > 0 && '수정', of('deleted').length > 0 && '삭제'].filter(Boolean).join('·')
+    const columns = [...new Set(writes.flatMap((a) => a.routine!.columns ?? []))]
+    return { ...base, title: `${whoOf(writes)}이 ${name} 함수로 다른 회원의 ${short(writes[0]!.routine!.base!)} 데이터를 ${verbs ? `${verbs}했습니다` : '자기 것으로 바꿨습니다'}.`,
+      impact: `${bypass} 다른 사람의 데이터를 망가뜨리거나 없앨 수 있습니다.${columns.length > 0 ? ` 바뀐 컬럼: ${columns.join(', ')}.` : ''}${labels.length > 0 ? ` ${objectOf(labels.join(', '))} 읽을 수도 있습니다.` : ''}` }
   }
   return { ...base, title: `${whoOf(strong)}이 ${name} 함수로 다른 회원의 ${objectOf(labels.join(', '))} 읽었습니다.`,
     impact: `${bypass} ${whoOf(strong) === '비회원' ? '로그인하지 않은 누구나' : '가입한 누구나'} 다른 사람의 개인정보를 가져갈 수 있습니다.` }
@@ -294,6 +295,10 @@ function judgeAccess(rule: AccessRule, table: TableInfo, all: AttackResult[], in
   const error = hostile.find((a) => a.outcome === 'error')
   if (allowed.length === 0 && error)
     return inconclusive(rule, table.name, `공격 시도가 접근 제한과 다른 이유로 실패했습니다: ${error.message}`, attacks)
+  const around = allowed.length > 0 ? [] : [...new Set(input.attacks.filter((a) => a.routine?.base === table.name && !a.routine.weak && a.actor !== 'userA' && a.outcome === 'allowed' && operations.includes(a.operation)).map((a) => short(a.table)))]
+  if (around.length > 0)
+    return { ...base, status: 'passed', title: `${objectOf(name)} 직접 ${rule === 'rls/read' ? '읽는' : '수정·삭제하는'} 것은 막았지만, ${around.join(', ')} 함수로는 할 수 있습니다.`,
+      impact: `테이블의 접근 정책에서는 문제가 나오지 않았습니다. ${around.join(', ')} 함수를 고치세요.` }
   return { ...base, status: 'passed',
     title: allowed.length > 0 ? `${name}의 읽기는 공개 의도로 지정했습니다.` : `${name}에서 다른 사람의 ${RULE_LABEL[rule]} 시도를 막았습니다.`,
     impact: rosters.length + joiners.length > 0 ? `다만 ${[...(rosters.length > 0 ? [`${rosters.join(', ')} 명단에 있는 회원`] : []), ...joiners].join('과 ')}은 접근할 수 있습니다.` : '이 점검에서는 문제가 나오지 않았습니다.' }

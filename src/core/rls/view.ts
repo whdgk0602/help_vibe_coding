@@ -87,7 +87,7 @@ async function attempt(context: Context, setup: string, withWrites: boolean): Pr
   const self = view.uses.find(({ name }) => name === view.name)!
   const direct = read(self.kind === 'm' ? `(${self.definition!.replace(/;\s*$/, '')})` : target)
   const follow = view.uses.filter(({ kind, invoker }) => kind === 'v' && !invoker).map(({ name }) => `alter view ${tableSql(name)} set (security_invoker = on);`).join(' ')
-  const functions = self.invoker ? functionsBehind(context) : undefined
+  const functions = functionsBehind(context)
   const ours = (rows: Row[]) => rows.filter((row) => !Object.values(row).some((value) => value !== null && seeded.others.has(value)))
 
   const result: Attempt = { attacks: [], seen: false, unsure: false }
@@ -97,7 +97,14 @@ async function attempt(context: Context, setup: string, withWrites: boolean): Pr
   result.attacks.push({ ...entry(view, 'userA', 'select'), outcome: result.seen ? 'allowed' : 'blocked', affectedRows: mine.length, columns: view.columns, rows: mine.slice(0, 5),
     ...(!own.ok && { code: own.code, message: own.message }) })
   for (const actor of ['anon', 'userB'] as const) {
-    const run = await compareAs(db, actor, read(target), direct, setup + (functions?.setup ?? ''), follow + (functions?.follow ?? ''))
+    const compare = (behind?: typeof functions) => compareAs(db, actor, read(target), direct, setup + (behind?.setup ?? ''), follow + (behind?.follow ?? ''))
+    let run = await compare(self.invoker ? functions : undefined)
+    let through = self.invoker && functions !== undefined
+    // 뷰만으로 새지 않으면 뷰가 부르는 함수로 새는지 본다.
+    if (run.ok && run.comparable && !through && functions && without(ours(run.rows), run.direct).length === 0) {
+      const behind = await compare(functions)
+      if (behind.ok && behind.comparable && without(ours(behind.rows), behind.direct).some((row) => labelsIn([row], secrets).length > 0)) [run, through] = [behind, true]
+    }
     if (!run.ok) {
       result.attacks.push({ ...entry(view, actor, 'select'), outcome: REFUSED.has(run.code) ? 'blocked' : 'error', affectedRows: 0, code: run.code, message: run.message })
       if (!REFUSED.has(run.code)) result.unsure = true
@@ -106,12 +113,12 @@ async function attempt(context: Context, setup: string, withWrites: boolean): Pr
     const rows = ours(run.rows)
     const only = run.comparable ? without(rows, run.direct) : []
     // 함수의 권한을 바꾸면 자기 것도 못 볼 수 있어, A의 민감한 값이 나온 행만 센다.
-    const extra = functions ? only.filter((row) => labelsIn([row], secrets).length > 0) : only
+    const extra = through ? only.filter((row) => labelsIn([row], secrets).length > 0) : only
     const shared = without(rows, extra).length > without(without(rows, extra), mine).length
     if (extra.length === 0 && (shared || !run.comparable)) result.unsure = true
     else {
       const labels = labelsIn(extra, secrets)
-      result.attacks.push({ ...entry(view, actor, 'select', labels), outcome: extra.length > 0 ? 'allowed' : 'blocked', affectedRows: extra.length, columns: view.columns, rows: extra.slice(0, 5) })
+      result.attacks.push({ ...entry(view, actor, 'select', labels), ...(through && extra.length > 0 && { view: { labels, through } }), outcome: extra.length > 0 ? 'allowed' : 'blocked', affectedRows: extra.length, columns: view.columns, rows: extra.slice(0, 5) })
     }
     if (withWrites || extra.length > 0) {
       const { attacks, unsure } = await write(context, actor, setup)
@@ -122,18 +129,20 @@ async function attempt(context: Context, setup: string, withWrites: boolean): Pr
   return result
 }
 
-/** security_invoker를 켠 뷰가 부르는 security definer 함수. 명단에 있어서 되는 일이 아닌지 보려고 B를 명단에서 뺀다. */
+/** 뷰가 부르는 security definer 함수. 명단에 있어서 되는 일이 아닌지 보려고 B를 명단에서 뺀다. */
 function functionsBehind({ view, catalog, seeded }: Context): { setup: string; follow: string } | undefined {
   const all = catalog.routines ?? []
   const helpers = helpersOf(catalog.tables, all)
   const reached = [...new Set(all.filter(({ name }) => view.calls.includes(name)).flatMap((r) => reachedBy(r, all)))]
+  const read = new Set(view.uses.map(({ name }) => name))
   const definers = reached.filter((r) => r.definer && !helpers.has(r.signature))
   if (definers.length === 0) return undefined
   const body = reached.map((r) => r.body).join('\n')
   return {
     setup: catalog.tables.flatMap((table) => {
       const value = table.owner && seeded.tables.get(table.name)?.rowB[table.owner.column]
-      return value && mentions(body, table.name.slice('public.'.length)) ? [ownerRowGone(table, value)] : []
+      // 뷰가 직접 읽는 테이블에서 B의 행을 지우면 B에게 보일 행도 사라진다.
+      return value && !read.has(table.name) && mentions(body, table.name.slice('public.'.length)) ? [ownerRowGone(table, value)] : []
     }).join(' '),
     follow: definers.map((r) => ` alter function ${r.signature} security invoker;`).join(''),
   }

@@ -49,7 +49,11 @@ export const views: Record<string, [string, Expected]> = {
   admin_only: [`${T}create view v as select * from clients where (auth.jwt() -> 'app_metadata' ->> 'role') = 'admin';${READ_ONLY}`, REVIEW],
 
   /** 본인 행만 보이지만, 부르는 함수가 남의 값을 돌려준다. 함수 안은 비교하지 못한다. */
-  own_with_function: [`${T}${PRIVATE}grant usage on schema private to anon, authenticated; create function private.f(i uuid) returns text language sql security definer as $$ select string_agg(phone, ',') from public.clients $$; create view v as select id, private.f(id) as x from clients where user_id = auth.uid();${READ_ONLY}`, REVIEW],
+  own_with_function: [`${T}${PRIVATE}grant usage on schema private to anon, authenticated; create function private.f(i uuid) returns text language sql security definer as $$ select string_agg(phone, ',') from public.clients $$; create view v as select id, private.f(id) as x from clients where user_id = auth.uid();${READ_ONLY}`, LEAK],
+  /** security_invoker를 켜지 않은 뷰가 부르는 함수 */
+  own_function_only: [`${T}${PRIVATE}grant usage on schema private to anon, authenticated; create function private.f() returns setof public.clients language sql security definer as $$ select * from public.clients $$; create view v as select * from private.f();`, LEAK],
+  own_function_helper: [`${T}${PRIVATE}grant usage on schema private to anon, authenticated; create function private.mine(i uuid) returns boolean language sql security definer as $$ select exists(select 1 from public.clients where id = i and user_id = auth.uid()) $$; create view v as select * from clients where private.mine(id);${READ_ONLY}`, REVIEW],
+  own_function_ids: [`${T}${PRIVATE}grant usage on schema private to anon, authenticated; create function private.ids() returns setof uuid language sql security definer as $$ select id from public.clients where user_id = auth.uid() $$; create view v as select id, phone from clients where id in (select private.ids());${READ_ONLY}`, REVIEW],
 
   own: [`${T}create view v as select id, name, phone from clients where user_id = auth.uid();`, PASS],
   own_check: [`${T}create view v as select * from clients where user_id = auth.uid() with check option;`, PASS],

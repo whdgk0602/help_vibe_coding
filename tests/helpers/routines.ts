@@ -76,3 +76,68 @@ export const routines: Record<string, [string, Expected]> = {
   revoked: [f('f()', 'setof clients', 'select * from clients') + 'revoke execute on function f() from public, anon, authenticated;', null],
   invoker: [TABLES + fn('f()', 'setof clients', 'select * from clients', { kind: '' }), null],
 }
+
+/** 남의 행의 상태를 바꾸는 함수를 시험하는 테이블 */
+export const STATES = `create table bookings(id uuid primary key default gen_random_uuid(), user_id ${U}, phone text, status text not null default 'booked' check (status in ('booked','cancelled','done')), note text, pin text); alter table bookings enable row level security; create policy o on bookings for select using (user_id = auth.uid());
+create table posts(id uuid primary key default gen_random_uuid(), user_id ${U}, title text not null, likes int not null default 0, views bigint not null default 0, rating numeric, hidden boolean not null default false, reported boolean not null default false, report_count int not null default 0, last_viewed_at timestamptz, tags text[] not null default '{}'); alter table posts enable row level security; create policy r on posts for select using (true);
+create table likes(post_id uuid references posts, user_id uuid references auth.users, primary key(post_id, user_id)); alter table likes enable row level security;
+create table reports(id serial primary key, post_id uuid references posts, reporter_id uuid references auth.users); alter table reports enable row level security;
+create table products(id uuid primary key default gen_random_uuid(), seller_id ${U}, title text not null, price int not null default 100, stock int not null default 5, status text not null default 'on_sale' check (status in ('on_sale','reserved','sold')), buyer_id uuid references auth.users); alter table products enable row level security; create policy r on products for select using (true);
+create table offers(id uuid primary key default gen_random_uuid(), product_id uuid not null references products, buyer_id ${U}, state text not null default 'open' check (state in ('open','accepted'))); alter table offers enable row level security; create policy o on offers for select using (buyer_id = auth.uid());
+create table orders(id uuid primary key default gen_random_uuid(), user_id ${U}, amount int not null default 100, paid boolean not null default false, address text, paid_at timestamptz); alter table orders enable row level security; create policy o on orders for select using (user_id = auth.uid());
+create table wallets(user_id uuid primary key references auth.users, balance int not null default 0); alter table wallets enable row level security; create policy o on wallets for select using (user_id = auth.uid());
+create table rides(id uuid primary key default gen_random_uuid(), driver_id ${U}, closed boolean not null default false, departs_at timestamptz not null default now()); alter table rides enable row level security; create policy r on rides for select using (true);
+create table friend_requests(id uuid primary key default gen_random_uuid(), sender_id ${U}, receiver_id ${U}, status text not null default 'pending' check (status in ('pending','accepted')), check (sender_id <> receiver_id)); alter table friend_requests enable row level security; create policy p on friend_requests for select using (auth.uid() in (sender_id, receiver_id));
+create table tickets(id uuid primary key default gen_random_uuid(), assignee_id uuid references auth.users, title text not null); alter table tickets enable row level security; create policy r on tickets for select using (assignee_id = auth.uid());
+create table staff(user_id uuid primary key references auth.users); alter table staff enable row level security;
+`
+const LOGIN = "if auth.uid() is null then raise exception 'no'; end if;"
+const s = (signature: string, body: string, check = LOGIN) => STATES + fn(signature, 'void', `begin ${check} ${body} end`, { lang: 'plpgsql' })
+
+/** 남의 행을 바꾸는 함수. 고쳐야 하는 것과 누구나 해도 되는 것을 나눈다. */
+export const states: Record<string, [string, Expected]> = {
+  cancel_anyone: [s('f(p_id uuid)', "update bookings set status = 'cancelled' where id = p_id;", ''), LEAK],
+  cancel_logged_in: [s('f(p_id uuid)', "update bookings set status = 'cancelled' where id = p_id;"), LEAK],
+  /** 비고란에 글자로 적은 id는 당사자가 되었다는 뜻이 아니다. */
+  cancel_noted: [s('f(p_id uuid)', "update bookings set status = 'cancelled', note = 'by ' || auth.uid() where id = p_id;"), LEAK],
+  set_status: [s('f(p_id uuid, p_status text)', 'update bookings set status = p_status where id = p_id;'), LEAK],
+  mark_paid: [s('f(p_id uuid)', 'update orders set paid = true, paid_at = now() where id = p_id;'), LEAK],
+  set_amount: [s('f(p_id uuid, p_amount int)', 'update orders set amount = p_amount where id = p_id;'), LEAK],
+  clear_address: [s('f(p_id uuid)', 'update orders set address = null where id = p_id;'), LEAK],
+  hide_post: [s('f(p_id uuid)', 'update posts set hidden = true where id = p_id;'), LEAK],
+  close_ride: [s('f(p_id uuid)', 'update rides set closed = true where id = p_id;', ''), LEAK],
+  take_over: [s('f(p_id uuid)', 'update posts set user_id = auth.uid() where id = p_id;'), LEAK],
+  /** 받는 사람인지 확인하지 않는다. */
+  accept_any: [s('f(p_id uuid)', "update friend_requests set status = 'accepted' where id = p_id;"), LEAK],
+
+  /** 재고 줄이기와 바뀐 모양이 같아 나누지 못한다. */
+  move_balance: [s('f(p_from uuid, p_amount int)', 'update wallets set balance = balance - p_amount where user_id = p_from; update wallets set balance = balance + p_amount where user_id = auth.uid();'), REVIEW],
+  like_post: [s('f(p_id uuid)', 'update posts set likes = likes + 1 where id = p_id;', ''), REVIEW],
+  like_once: [s('f(p_id uuid)', 'insert into likes values (p_id, auth.uid()) on conflict do nothing; update posts set likes = likes + 1 where id = p_id;'), REVIEW],
+  view_post: [s('f(p_id uuid)', 'update posts set views = views + 1, last_viewed_at = now() where id = p_id;', ''), REVIEW],
+  rate_post: [s('f(p_id uuid, p_rating int)', 'update posts set rating = (coalesce(rating, 0) + p_rating) / 2 where id = p_id;'), REVIEW],
+  report_post: [s('f(p_id uuid)', 'insert into reports(post_id, reporter_id) values (p_id, auth.uid()); update posts set reported = true, report_count = report_count + 1 where id = p_id;'), REVIEW],
+  report_unsigned: [s('f(p_id uuid)', 'update posts set reported = true where id = p_id;'), REVIEW],
+  buy: [s('f(p_id uuid)', "update products set status = 'sold', buyer_id = auth.uid() where id = p_id and status = 'on_sale';"), REVIEW],
+  /** 비회원이 부르면 산 사람이 비지만, 회원이 부르면 남는다. */
+  buy_unchecked: [s('f(p_id uuid)', "update products set status = 'sold', buyer_id = auth.uid() where id = p_id;", ''), REVIEW],
+  bid: [s('f(p_id uuid, p_price int)', 'update products set price = p_price, buyer_id = auth.uid() where id = p_id;'), REVIEW],
+  less_stock: [s('f(p_id uuid)', 'update products set stock = stock - 1 where id = p_id;'), REVIEW],
+  less_stock_by: [s('f(p_id uuid, p_count int)', 'update products set stock = stock - p_count where id = p_id;'), REVIEW],
+  /** 개수가 바뀌면서 상태도 바뀌는 구매나 참여는 좋아요와 같은 종류다. */
+  sell_out: [s('f(p_id uuid)', "update products set stock = stock - 1, status = 'sold' where id = p_id;"), REVIEW],
+  join_buy: [s('f(p_id uuid)', 'update posts set likes = likes + 1, hidden = true where id = p_id;'), REVIEW],
+  /** 다른 테이블에만 남겨도 누가 했는지 남은 것이다. */
+  logged_elsewhere: [s('f(p_id uuid)', 'update posts set hidden = true where id = p_id; insert into reports(post_id, reporter_id) values (p_id, auth.uid());'), REVIEW],
+  add_tag: [s('f(p_id uuid)', "update posts set tags = array_append(tags, 'x') where id = p_id;"), REVIEW],
+  claim_ticket: [s('f(p_id uuid)', 'update tickets set assignee_id = auth.uid() where id = p_id;'), REVIEW],
+  expire_all: [s('f()', 'update rides set closed = true where departs_at < now();', ''), REVIEW],
+  staff_only: [s('f(p_id uuid)', "if not exists(select 1 from staff where user_id = auth.uid()) then raise exception 'no'; end if; update bookings set status = 'done' where id = p_id;"), REVIEW],
+  /** 받은 사람이 상대가 보낸 요청의 상태를 바꾸는 것은 정상이다. */
+  accept_received: [s('f(p_id uuid)', "update friend_requests set status = 'accepted' where id = p_id and receiver_id = auth.uid();"), REVIEW],
+  cancel_with_pin: [s('f(p_id uuid, p_pin text)', "update bookings set status = 'cancelled' where id = p_id and pin = p_pin;", ''), REVIEW],
+
+  cancel_own: [s('f(p_id uuid)', "update bookings set status = 'cancelled' where id = p_id and user_id = auth.uid();"), PASS],
+  sell_own: [s('f(p_id uuid)', "update products set status = 'sold' where id = p_id and seller_id = auth.uid();"), PASS],
+  accept_offer: [s('f(p_id uuid)', "update offers o set state = 'accepted' from products p where o.id = p_id and p.id = o.product_id and p.seller_id = auth.uid();"), PASS],
+}

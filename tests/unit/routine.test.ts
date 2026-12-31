@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import { scan } from '../../src/core/rls/scan'
 import { files } from '../helpers/scan'
-import { fn, routines, TABLES } from '../helpers/routines'
+import { fn, routines, states, STATES, TABLES } from '../helpers/routines'
 
 const run = async (sql: string) => {
   const result = await scan(files(sql))
@@ -14,6 +14,41 @@ describe('RLS를 우회하는 함수를 직접 불러 본다', () => {
     const { found } = await run(sql)
     if (!expected) return expect(found).toBeUndefined()
     expect([found!.status, found!.severity]).toEqual(expected)
+  })
+})
+
+describe('남의 행의 상태를 바꾸는 함수', () => {
+  test.each(Object.entries(states))('%s', async (_name, [sql, expected]) => {
+    const { found } = await run(sql)
+    expect([found!.status, found!.severity]).toEqual(expected)
+  })
+  test('한 일과 바뀐 컬럼을 말하고 값은 적지 않는다', async () => {
+    const { found } = await run(states.cancel_anyone![0])
+    expect(found!.title).toBe('비회원이 f 함수로 다른 회원의 bookings 데이터를 수정했습니다.')
+    expect(found!.impact).toContain('바뀐 컬럼: status.')
+    expect(found!.impact).not.toContain('cancelled')
+  })
+  test('주인을 바꾼 것을 말한다', async () =>
+    expect((await run(states.take_over![0])).found!.title).toBe('다른 회원이 f 함수로 다른 회원의 posts 데이터를 자기 것으로 바꿨습니다.'))
+})
+
+describe('함수로 뚫린 테이블의 통과 항목', () => {
+  const titleOf = async (sql: string, id: string) => (await run(sql)).findings.find((f) => f.id === id)!
+  test('함수로 고칠 수 있으면 함께 알린다', async () => {
+    const found = await titleOf(states.cancel_anyone![0], 'rls/write:public.bookings')
+    expect(found.status).toBe('passed')
+    expect(found.title).toBe('bookings를 직접 수정·삭제하는 것은 막았지만, f 함수로는 할 수 있습니다.')
+    expect(found.impact).toContain('f 함수')
+  })
+  test('함수로 읽을 수 있으면 함께 알린다', async () => {
+    const found = await titleOf(routines.leak_by_id![0], 'rls/read:public.clients')
+    expect(found.status).toBe('passed')
+    expect(found.title).toBe('clients를 직접 읽는 것은 막았지만, f 함수로는 할 수 있습니다.')
+  })
+  test('확인이 필요한 함수나 다른 테이블로는 알리지 않는다', async () => {
+    expect((await titleOf(states.like_post![0], 'rls/write:public.posts')).title).toBe('posts에서 다른 사람의 수정·삭제 시도를 막았습니다.')
+    expect((await titleOf(states.cancel_anyone![0], 'rls/write:public.orders')).title).toBe('orders에서 다른 사람의 수정·삭제 시도를 막았습니다.')
+    expect((await titleOf(states.cancel_anyone![0], 'rls/read:public.bookings')).title).toBe('bookings에서 다른 사람의 읽기 시도를 막았습니다.')
   })
 })
 
@@ -54,4 +89,5 @@ test('이름이 같은 컬럼이 다른 테이블에 많아도 함수가 보는 
 test('다른 테이블의 판정을 바꾸지 않는다', async () => {
   const strip = (r: Awaited<ReturnType<typeof run>>) => r.findings.filter((f) => f.ruleId !== 'rls/definer').map((f) => [f.id, f.status])
   expect(strip(await run(routines.delete_user![0]))).toEqual(strip(await run(TABLES)))
+  expect(strip(await run(states.cancel_anyone![0]))).toEqual(strip(await run(STATES)))
 })

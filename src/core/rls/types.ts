@@ -60,15 +60,17 @@ export interface AttackResult {
     visible: boolean
   }
   /** table이 뷰임. labels는 읽힌 A의 민감한 값, base는 뷰로 바꾼 원본 테이블 */
-  view?: { labels: string[]; base?: string }
+  view?: { labels: string[]; base?: string; /** 뷰가 부르는 함수를 통해 나옴 */ through?: boolean }
   /** table이 함수임. weak면 의도한 동작이거나 명단에 있을 때만 되는 일일 수 있다. */
   routine?: {
     signature: string
     /** 나온 A의 민감한 값 */
     labels: string[]
-    /** 함수가 바꾼 테이블과 한 일 */
+    /** 함수가 바꾸거나 읽은 테이블과 한 일. altered는 상태나 글자가 바뀐 것, taken은 주인이 부른 회원으로 바뀐 것, changed는 좋아요처럼 의도했을 수 있는 변경 */
     base?: string
-    kind?: 'deleted' | 'written' | 'changed' | 'added' | 'joined' | 'raisedSelf' | 'raisedOther'
+    kind?: 'deleted' | 'written' | 'altered' | 'taken' | 'changed' | 'added' | 'joined' | 'raisedSelf' | 'raisedOther'
+    /** 바뀐 컬럼 */
+    columns?: string[]
     weak?: boolean
   }
   code?: string

@@ -68,9 +68,10 @@ export async function scan(files: SqlFile[], options: ScanOptions = {}): Promise
     for (const finding of findings.filter((f) => f.ruleId === 'rls/view' && f.status === 'reproduced')) {
       const view = catalog.views!.find(({ name }) => finding.id === `rls/view:${name}`)!
       const sql = await fixView(db, view.name, catalog, seeded, tableAttacks)
+      const through = attacks.some((a) => a.table === view.name && a.view?.through)
       const inside = view.calls.length > 0 && view.uses.every(({ kind, invoker }) => kind === 'r' || (kind === 'v' && invoker))
       finding.fix = sql ? { sql, guidance: '뷰가 원본 테이블의 접근 정책을 따르게 합니다. 관리자용 화면처럼 모두의 데이터를 봐야 하는 곳에서 이 뷰를 쓴다면 서버로 옮겨야 합니다.' }
-        : inside ? { guidance: `뷰는 읽는 사람의 권한을 따르지만, 안에서 부르는 ${view.calls.join(', ')} 함수가 접근 정책을 따르지 않습니다. 함수 안에서 auth.uid()로 본인의 데이터만 돌려주도록 고치세요.` }
+        : inside || through ? { guidance: `${inside ? '뷰는 읽는 사람의 권한을 따르지만, 안에서' : '뷰가 안에서'} 부르는 ${view.calls.join(', ')} 함수가 접근 정책을 따르지 않습니다. 함수 안에서 auth.uid()로 본인의 데이터만 돌려주도록 고치세요.` }
         : { guidance: '이 뷰는 security_invoker를 켜는 것만으로는 고칠 수 없습니다. 켤 수 없거나 본인도 볼 수 없게 됩니다. 외부에서 쓰지 않는 뷰라면 anon과 authenticated의 권한을 모두 회수하세요. 앱에서 쓴다면 뷰의 조건에 본인 확인(auth.uid())을 넣고 추가·수정·삭제 권한을 회수하세요.' }
     }
     if (grantMode === 'legacy') await noteAssumedGrants(findings, files, () => onProgress?.('attack'))
