@@ -61,6 +61,16 @@ export interface AttackResult {
   }
   /** table이 뷰임. labels는 읽힌 A의 민감한 값, base는 뷰로 바꾼 원본 테이블 */
   view?: { labels: string[]; base?: string }
+  /** table이 함수임. weak면 의도한 동작이거나 명단에 있을 때만 되는 일일 수 있다. */
+  routine?: {
+    signature: string
+    /** 나온 A의 민감한 값 */
+    labels: string[]
+    /** 함수가 바꾼 테이블과 한 일 */
+    base?: string
+    kind?: 'deleted' | 'written' | 'changed' | 'added' | 'joined' | 'raisedSelf' | 'raisedOther'
+    weak?: boolean
+  }
   code?: string
   message?: string
 }

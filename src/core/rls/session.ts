@@ -87,6 +87,29 @@ export async function compareAs(db: PGlite, actor: Actor, sql: string, direct: s
   }
 }
 
+export type Called = { ok: true; rows: unknown[]; before: unknown; after: unknown } | { ok: false; code: string; message: string }
+
+/** 행위자로 함수를 부르고, 부르기 전후의 상태를 관리자로 읽는다. 항상 롤백한다. */
+export async function callAs(db: PGlite, actor: Actor, sql: string, setup: string, snapshot: string): Promise<Called> {
+  const { role } = IDENTITY[actor]
+  const read = async () => (await db.query<{ state: unknown }>(snapshot)).rows[0]!.state
+  await db.exec('begin')
+  try {
+    if (setup) await db.exec(setup)
+    const before = await read()
+    const email = actor === 'anon' ? {} : { email: actor === 'userA' ? 'a@example.test' : 'b@example.test' }
+    await db.query(`select set_config('request.jwt.claims', $1, true)`, [JSON.stringify({ ...IDENTITY[actor], ...email })])
+    await db.exec(`set local row_security = on; set local role ${role}`)
+    const { rows } = await db.query<{ r: unknown }>(sql)
+    await db.exec('reset role')
+    return { ok: true, rows: rows.map(({ r }) => r), before, after: await read() }
+  } catch (error) {
+    return { ok: false, ...describe(error) }
+  } finally {
+    await db.exec('rollback')
+  }
+}
+
 /** 실패하면 이유를 돌려준다. 끝나면 관리자 역할이다. */
 async function prepare(db: PGlite, { sql, check }: First): Promise<string | undefined> {
   try {

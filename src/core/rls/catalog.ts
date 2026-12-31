@@ -69,8 +69,28 @@ export interface ViewInfo {
   uses: { name: string; kind: string; invoker: boolean; definition: string | null }[]
 }
 
+/** 앱이 만든 함수 */
+export interface RoutineInfo {
+  /** 스키마를 붙인 이름 */
+  name: string
+  shortName: string
+  /** 부를 때 쓰는 이름 */
+  target: string
+  /** 이름과 인자의 자료형 */
+  signature: string
+  names: string[]
+  types: string[]
+  returns: string
+  definer: boolean
+  /** 외부에서 부를 수 있음 */
+  exposed: boolean
+  body: string
+  called: Set<string>
+}
+
 export interface Catalog {
   tables: TableInfo[]
+  routines?: RoutineInfo[]
   views?: ViewInfo[]
   /** RLS를 우회해 읽을 수 있는 뷰 */
   unsafeViews: string[]
@@ -170,6 +190,19 @@ where l.lanname in ('sql', 'plpgsql') and n.nspname not in ('pg_catalog', 'infor
   and p.prorettype not in ('trigger'::regtype, 'event_trigger'::regtype) and ${NOT_EXTENSION('p.oid')}
 order by p.oid`
 
+const ROUTINES = `
+select n.nspname || '.' || p.proname as name, p.proname as "shortName", quote_ident(n.nspname) || '.' || quote_ident(p.proname) as target,
+  quote_ident(n.nspname) || '.' || quote_ident(p.proname) || '(' || (select coalesce(string_agg(format_type(t, null), ', ' order by o), '') from unnest(p.proargtypes) with ordinality x(t, o)) || ')' as signature,
+  coalesce((select json_agg(coalesce(a, '') order by o) from unnest(p.proargnames, p.proargmodes) with ordinality x(a, m, o) where m is null or m in ('i', 'b', 'v')), '[]') as names,
+  coalesce((select json_agg(format_type(t, null) order by o) from unnest(p.proargtypes) with ordinality x(t, o)), '[]') as types,
+  format_type(p.prorettype, null) as returns, p.prosecdef as definer,
+  n.nspname = 'public' and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute')) as exposed,
+  coalesce(nullif(p.prosrc, ''), pg_get_functiondef(p.oid)) as body
+from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_language l on l.oid = p.prolang
+where l.lanname in ('sql', 'plpgsql') and p.prokind = 'f' and p.prorettype not in ('trigger'::regtype, 'event_trigger'::regtype)
+  and n.nspname not in ('pg_catalog', 'information_schema', 'auth', 'storage', 'extensions', 'realtime', 'vault') and ${NOT_EXTENSION('p.oid')}
+order by p.oid`
+
 interface RawTable {
   name: string
   rlsEnabled: boolean
@@ -199,7 +232,8 @@ export async function readCatalog(db: PGlite): Promise<Catalog> {
   for (const table of tables) table.owner ??= ownerViaParent(table, tables)
   const names = async (sql: string) => (await db.query<{ name: string }>(sql)).rows.map((row) => row.name)
   const bodies = (await db.query<MetadataFunction>(BODIES)).rows
-  return { tables, views: (await db.query<ViewInfo>(VIEW_DETAILS)).rows, unsafeViews: await names(VIEWS), definerFunctions: await names(FUNCTIONS),
+  const routines = (await db.query<Omit<RoutineInfo, 'called'>>(ROUTINES)).rows.map((r) => ({ ...r, body: withoutComments(r.body), called: calledNames(withoutComments(r.body)) }))
+  return { tables, routines, views: (await db.query<ViewInfo>(VIEW_DETAILS)).rows, unsafeViews: await names(VIEWS), definerFunctions: await names(FUNCTIONS),
     metadataFunctions: metadataFunctions(bodies),
     // Supabase가 제공하는 함수의 본문은 권한을 정하지 않는다.
     functions: bodies.filter(({ name }) => !/^(auth|storage|extensions|realtime|vault)\./.test(name)).map(({ name, body }) => ({ shortName: shortName(name), body: withoutComments(body), called: calledNames(body) })) }

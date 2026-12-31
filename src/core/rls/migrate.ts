@@ -158,6 +158,11 @@ export function viewOf(sql: string): string | undefined {
 }
 
 const FUNCTION = pattern('^create (?:or replace )?function NAME')
+/** 문장이 만드는 함수 */
+export function functionOf(sql: string): string | undefined {
+  const match = FUNCTION.exec(stripComments(sql))
+  return match ? normalizeName(match[1]!) : undefined
+}
 
 const GRANT = new RegExp(
   String.raw`^(?:grant|revoke)\s[\s\S]*?\son\s+(?:table\s+)?((?:${NAME})(?:\s*,\s*${NAME})*)\s+(?:to|from)\s`, 'iu')

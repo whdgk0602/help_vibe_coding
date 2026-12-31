@@ -24,8 +24,8 @@ export function DetailScreen({ finding, state, drafts, onEdit, onVerify, onToggl
   const [copied, setCopied] = useState<'yes' | 'no'>()
   const table = finding.id.slice(finding.ruleId.length + 1)
   const before = state.scan.attacks.filter((a) => a.table === table)
-  // 뷰는 고치거나 추가할 수 없는 것이 많아 시도한 작업만 보여준다.
-  const operations = operationsFor(finding.ruleId).filter((operation) => finding.ruleId !== 'rls/view' || before.some((a) => a.operation === operation))
+  // 뷰와 함수는 고치거나 추가할 수 없는 것이 많아 시도한 작업만 보여준다.
+  const operations = operationsFor(finding.ruleId).filter((operation) => (finding.ruleId !== 'rls/view' && finding.ruleId !== 'rls/definer') || before.some((a) => a.operation === operation))
   const sql = drafts[table] ?? finding.fix?.sql
   const verification = verificationOf(state.verifications, table, sql)
   const busy = state.rescanning || Object.values(state.verifications).some((v) => v.status === 'running')

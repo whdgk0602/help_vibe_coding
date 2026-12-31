@@ -5,10 +5,11 @@ import { buildFix } from './fix'
 import { findJoins } from './join'
 import { judge, operationsFor } from './judge'
 import { openBranches, openPolicies, policiesFor } from './policy'
-import { trustingPolicies } from './metadata'
-import { type Count, createDb, type MigrationFailure, runMigrations, sortFiles, type SqlFile, tablesOf, viewOf } from './migrate'
+import { trustingPolicies, withoutComments } from './metadata'
+import { type Count, createDb, functionOf, type MigrationFailure, runMigrations, sortFiles, type SqlFile, tablesOf, viewOf } from './migrate'
 import { readSources } from './privilege'
 import { findPromotions } from './promotion'
+import { attackRoutines } from './routine'
 import { seed } from './seed'
 import { splitSql } from './split'
 import { literal, tableSql } from './sql'
@@ -60,8 +61,9 @@ export async function scan(files: SqlFile[], options: ScanOptions = {}): Promise
     const promotions = await findPromotions(db, catalog, seeded)
     const tableAttacks = await attackAll(db, catalog, seeded, promotions, await findJoins(db, catalog, seeded), undefined, count('attack'))
     const views = await attackViews(db, catalog, seeded, tableAttacks)
-    const attacks = [...tableAttacks, ...views.attacks]
-    const findings = judge({ catalog, attacks, seedFailed: seeded.failed, failures, publicTables, promotions, closedViews: views.closed })
+    const routines = await attackRoutines(db, catalog, seeded, promotions)
+    const attacks = [...tableAttacks, ...views.attacks, ...routines.attacks]
+    const findings = judge({ catalog, attacks, seedFailed: seeded.failed, failures, publicTables, promotions, closedViews: views.closed, closedRoutines: routines.closed })
     attachDetails(findings, catalog, attacks, files)
     for (const finding of findings.filter((f) => f.ruleId === 'rls/view' && f.status === 'reproduced')) {
       const sql = await fixView(db, finding.id.slice('rls/view:'.length), catalog, seeded, tableAttacks)
@@ -134,12 +136,22 @@ const operationsOf = (finding: Finding) => operationsFor(finding.ruleId)
 const reproducedOperations = (findings: Finding[], table: string) =>
   findings.filter((f) => f.status === 'reproduced' && f.id.endsWith(`:${table}`)).flatMap(operationsOf)
 
+/** 이름이 같은 함수가 여러 개면 문제가 나온 함수를 만든 문장을 찾는다. */
+function createdRoutine<T extends { sql: string; routine?: string }>(finding: Finding, catalog: Catalog, statements: T[]): T | undefined {
+  const same = statements.filter((s) => finding.id === `rls/definer:${s.routine}`)
+  const signature = finding.evidence.flatMap((e) => (e.kind === 'attack' && e.result.actor !== 'userA' && e.result.outcome === 'allowed' ? [e.result.routine?.signature] : []))[0]
+  const body = signature && catalog.routines?.find((r) => r.signature === signature)?.body.trim()
+  return (body && same.findLast((s) => withoutComments(s.sql).includes(body))) || same.at(-1)
+}
+
 /** 원인 SQL의 위치와 수정안을 붙인다. */
 function attachDetails(findings: Finding[], catalog: Catalog, attacks: AttackResult[], files: SqlFile[]) {
   const statements = sortFiles(files).flatMap((file) =>
-    splitSql(file.content).map((s) => ({ ...s, file: file.path, tables: tablesOf(s.sql), view: viewOf(s.sql) })))
+    splitSql(file.content).map((s) => ({ ...s, file: file.path, tables: tablesOf(s.sql), view: viewOf(s.sql), routine: functionOf(s.sql) })))
   for (const finding of findings) {
-    const created = finding.ruleId === 'rls/view' && finding.status !== 'passed' && finding.status !== 'inconclusive' ? statements.findLast((s) => finding.id === `rls/view:${s.view}`) : undefined
+    const open = finding.status !== 'passed' && finding.status !== 'inconclusive'
+    const created = !open ? undefined : finding.ruleId === 'rls/view' ? statements.findLast((s) => finding.id === `rls/view:${s.view}`)
+      : finding.ruleId === 'rls/definer' ? createdRoutine(finding, catalog, statements) : undefined
     if (created) {
       finding.location = { file: created.file, line: created.line }
       finding.evidence.unshift({ kind: 'code', excerpt: created.sql })
@@ -178,7 +190,8 @@ function findPolicy<T extends { sql: string }>(statements: T[], table: TableInfo
 
 /** 마이그레이션에 GRANT가 없으면, 자동 GRANT가 사라진 뒤 만든 테이블에서는 결과가 다를 수 있다고 알린다. */
 async function noteAssumedGrants(findings: Finding[], files: SqlFile[], onCount: Count) {
-  const affected = findings.filter((f) => operationsOf(f).length > 0 && (f.status === 'reproduced' || f.status === 'needs_review'))
+  // 함수의 실행 권한은 이 변경과 관계가 없다.
+  const affected = findings.filter((f) => f.ruleId !== 'rls/definer' && operationsOf(f).length > 0 && (f.status === 'reproduced' || f.status === 'needs_review'))
   if (affected.length === 0) return
   const db = await createDb('explicit')
   try {

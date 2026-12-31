@@ -199,7 +199,7 @@ const mentions = (sql: string, column: string) =>
 
 const entry = (view: ViewInfo, actor: Actor, operation: Operation, labels: string[] = []) => ({ actor, operation, table: view.name, view: { labels } })
 
-function rowIs(table: TableInfo, row: Row): string | undefined {
+export function rowIs(table: TableInfo, row: Row): string | undefined {
   const names = table.primaryKey.length > 0 ? table.primaryKey : table.owner ? [table.owner.column] : []
   return names.length > 0 && names.every((name) => row[name] != null) ? names.map((name) => `${ident(name)}::text = ${literal(row[name]!)}`).join(' and ') : undefined
 }
@@ -216,7 +216,7 @@ function without(rows: Row[], removed: Row[]): Row[] {
   })
 }
 
-interface Secret {
+export interface Secret {
   value: string
   label: string
   /** 민감하지 않은 컬럼에도 같은 값이 있어, 컬럼 이름까지 맞아야 한다. */
@@ -224,7 +224,7 @@ interface Secret {
 }
 
 /** A의 민감한 값. 이름을 바꾸거나 JSON에 넣어도 찾도록 뷰의 컬럼 이름이 아니라 값으로 찾는다. */
-function secretsOf(catalog: Catalog, seeded: SeedResult): Secret[] {
+export function secretsOf(catalog: Catalog, seeded: SeedResult): Secret[] {
   const secrets = new Map<string, string>([['a@example.test', '이메일'], ['010-0000-0001', '연락처']])
   const plain: string[] = [USER_A, USER_B]
   for (const { name } of catalog.tables) {
@@ -239,7 +239,7 @@ function secretsOf(catalog: Catalog, seeded: SeedResult): Secret[] {
   return [...secrets].map(([value, label]) => ({ value, label, common: plain.some((other) => other.includes(value)) }))
 }
 
-const labelsIn = (rows: Row[], secrets: Secret[]): string[] =>
+export const labelsIn = (rows: Row[], secrets: Secret[]): string[] =>
   [...new Set(rows.flatMap((row) => Object.entries(row).flatMap(([column, text]) => secrets
     .filter(({ value, label, common }) => text?.includes(value) && (!common || sensitiveLabel(column) === label)).map(({ label }) => label))))]
 

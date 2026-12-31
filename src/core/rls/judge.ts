@@ -16,6 +16,8 @@ export interface JudgeInput {
   publicTables: Set<string>
   /** 본인 것만 보이는 것을 확인한 뷰 */
   closedViews?: Set<string>
+  /** 본인에게만 동작하는 것을 확인한 함수 */
+  closedRoutines?: Set<string>
   /** 회원이 스스로 바꿀 수 있는 권한 값 */
   promotions?: Omit<Promotions, 'possible'>
 }
@@ -30,7 +32,7 @@ type AccessRule = keyof typeof RULE_OPERATIONS
 
 /** 이 규칙이 시도하는 작업 */
 export const operationsFor = (ruleId: string): readonly Operation[] =>
-  ruleId === 'rls/view' ? ['select', 'insert', 'update', 'delete'] : RULE_OPERATIONS[ruleId as AccessRule] ?? []
+  ruleId === 'rls/view' || ruleId === 'rls/definer' ? ['select', 'insert', 'update', 'delete'] : RULE_OPERATIONS[ruleId as AccessRule] ?? []
 
 const RULES = Object.keys(RULE_OPERATIONS) as AccessRule[]
 const RULE_LABEL: Record<AccessRule, string> = { 'rls/read': '읽기', 'rls/write': '수정·삭제', 'rls/insert': '추가' }
@@ -67,12 +69,52 @@ export function judge(input: JudgeInput): Finding[] {
   }
   const leaking = input.attacks.filter((a) => a.view && a.actor !== 'userA' && a.outcome === 'allowed').map((a) => a.table)
   for (const view of new Set([...input.catalog.unsafeViews, ...leaking])) findings.push(judgeView(view, input))
-  for (const name of input.catalog.definerFunctions)
-    findings.push(review('rls/definer', name, `${short(name)} 함수가 접근 제한을 우회할 수 있습니다.`,
-      '이 함수는 만든 사람의 권한으로 실행되며 외부에서 호출할 수 있습니다.',
-      '함수 안에서 auth.uid()로 호출한 사람을 확인하는지 살펴보세요. 외부 호출이 필요 없으면 execute 권한을 회수하세요.'))
+  const leakingRoutines = input.attacks.filter((a) => a.routine && a.actor !== 'userA' && a.outcome === 'allowed').map((a) => a.table)
+  for (const name of new Set([...input.catalog.definerFunctions, ...leakingRoutines])) findings.push(judgeRoutine(name, input))
 
   return sortFindings(findings)
+}
+
+/** 함수로만 되는 일이 있으면 원본 테이블의 접근 제한을 우회한 것이다. */
+function judgeRoutine(routine: string, { attacks: all, closedRoutines }: JudgeInput): Finding {
+  const attacks = all.filter((a) => a.routine && a.table === routine)
+  const name = short(routine)
+  const id = `rls/definer:${routine}`
+  const allowed = attacks.filter((a) => a.actor !== 'userA' && a.outcome === 'allowed')
+  const guidance = '함수 안에서 auth.uid()로 호출한 사람을 확인하는지 살펴보세요. 외부 호출이 필요 없으면 execute 권한을 회수하세요.'
+  if (allowed.length === 0) {
+    if (closedRoutines?.has(routine))
+      return { id, ruleId: 'rls/definer', status: 'passed', evidence: asEvidence(attacks), title: `${name} 함수로 다른 사람의 데이터에 접근하지 못했습니다.`, impact: '이 점검에서는 문제가 나오지 않았습니다.' }
+    return review('rls/definer', routine, `${name} 함수가 접근 제한을 우회할 수 있습니다.`, '이 함수는 만든 사람의 권한으로 실행되며 외부에서 호출할 수 있습니다.', guidance)
+  }
+  const whoOf = (some: AttackResult[]) => (some.some((a) => a.actor === 'anon') ? '비회원' : '다른 회원')
+  const bypass = '이 함수는 만든 사람의 권한으로 실행되어 원본 테이블의 접근 정책을 따르지 않습니다.'
+  const strong = allowed.filter((a) => !a.routine!.weak)
+  if (strong.length === 0) {
+    if (allowed.some((a) => a.routine!.kind === 'joined')) {
+      const joined = allowed.filter((a) => a.routine!.kind === 'joined')
+      return { ...review('rls/definer', routine, `${whoOf(joined)}이 ${name} 함수로 다른 회원의 ${short(joined[0]!.routine!.base!)}에 스스로 들어갈 수 있습니다.`,
+        '초대 코드나 승인 없이 id만으로 들어갔습니다. 누구나 들어갈 수 있는 곳이라면 정상입니다. 아니라면 막아야 합니다.', guidance, attacks), severity: 'high' }
+    }
+    const reads = allowed.every((a) => a.operation === 'select')
+    return review('rls/definer', routine, `${whoOf(allowed)}이 ${name} 함수로 원본 테이블에서는 막힌 ${reads ? '데이터를 읽을' : '일을 할'} 수 있습니다.`,
+      `${reads ? '공개 이름이나 통계처럼 공개할 데이터라면' : '좋아요나 알림처럼 다른 회원의 데이터에 영향을 주는 기능이거나 명단에 있는 회원만 쓰는 함수라면'} 정상입니다. 아니라면 막아야 합니다.`, guidance, attacks)
+  }
+  const base = { id, ruleId: 'rls/definer', status: 'reproduced' as const, severity: 'high' as const, evidence: asEvidence(attacks), fix: {
+    guidance: '함수 안에서 대상 행의 주인이 호출한 회원인지 확인하세요. 예: where 조건에 user_id = auth.uid()를 더합니다. 회원 id는 인자로 받지 말고 auth.uid()를 쓰세요. 앱에서 직접 부르지 않는 함수라면 public, anon, authenticated의 execute 권한을 모두 회수하세요. 앱의 동작이 달라질 수 있어 SQL은 자동으로 만들지 않았습니다.' } }
+  const of = (...kinds: string[]) => strong.filter((a) => kinds.includes(a.routine!.kind ?? ''))
+  const raised = [of('raisedOther'), of('raisedSelf')].find((some) => some.length > 0)
+  if (raised)
+    return { ...base, title: `${whoOf(raised)}이 ${name} 함수로 ${raised[0]!.routine!.kind === 'raisedSelf' ? '자기 권한을 올렸습니다' : '다른 회원의 권한을 바꿨습니다'}.`, impact: `${bypass} 권한이 필요한 데이터와 기능이 모두 열릴 수 있습니다.` }
+  const writes = of('deleted', 'written')
+  const labels = [...new Set(strong.flatMap((a) => a.routine!.labels))]
+  if (writes.length > 0) {
+    const verbs = [of('written').length > 0 && '수정', of('deleted').length > 0 && '삭제'].filter(Boolean).join('·')
+    return { ...base, title: `${whoOf(writes)}이 ${name} 함수로 다른 회원의 ${short(writes[0]!.routine!.base!)} 데이터를 ${verbs}했습니다.`,
+      impact: `${bypass} 다른 사람의 데이터를 망가뜨리거나 없앨 수 있습니다.${labels.length > 0 ? ` ${objectOf(labels.join(', '))} 읽을 수도 있습니다.` : ''}` }
+  }
+  return { ...base, title: `${whoOf(strong)}이 ${name} 함수로 다른 회원의 ${objectOf(labels.join(', '))} 읽었습니다.`,
+    impact: `${bypass} ${whoOf(strong) === '비회원' ? '로그인하지 않은 누구나' : '가입한 누구나'} 다른 사람의 개인정보를 가져갈 수 있습니다.` }
 }
 
 /** 뷰로만 되는 일이 있으면 원본 테이블의 접근 제한을 우회한 것이다. */
